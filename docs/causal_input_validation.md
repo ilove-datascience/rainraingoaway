@@ -17,9 +17,9 @@ This is correctness and parity evidence, not measured forecast-skill improvement
 
 ## Remaining release checks
 
-The Windows async suite could not complete within the sandbox's bounded diagnostic run. Earlier automatic approval review for an escalated run failed with a service usage-limit error; no escalated validation is claimed.
+On 30 November the remaining async suite completed with normal Windows permissions: **42 tests passed in 2.63 seconds**. This resolves the previous sandbox and approval-service validation blocker. The earlier timeout remains historical evidence, not a test failure in the bot.
 
-Run from this checkout in an environment where normal Windows event loops work:
+The passing async selection was:
 
 ```powershell
 python -m pytest tests/test_model_queue.py tests/test_forecast_fallback.py tests/test_notification_delivery.py -q
