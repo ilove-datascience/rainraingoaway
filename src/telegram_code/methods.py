@@ -94,36 +94,8 @@ def apply_normalization(x: torch.Tensor, norm_stats) -> torch.Tensor:
 
 
 def _find_usable_env_path(tick, height, width, tolerance_minutes=ENV_TICK_TOLERANCE_MINUTES):
-	"""Return (env_path, env_stack) for `tick`, trying nearby ticks if needed.
-
-	A CSV can exist but be unusable (e.g. the temperature API lagged and the
-	scraper wrote a file with no temperature column), so file existence alone
-	isn't enough â€” build the env stack and search outward in 5-minute steps
-	until one succeeds.
-	"""
-	tick_dt = datetime.strptime(str(tick), "%Y%m%d%H%M")
-	candidate_dts = [tick_dt]
-	for offset in range(5, tolerance_minutes + 1, 5):
-		candidate_dts.append(tick_dt - timedelta(minutes=offset))
-		candidate_dts.append(tick_dt + timedelta(minutes=offset))
-
-	saw_file = False
-	for candidate_dt in candidate_dts:
-		candidate_path = ENV_FOLDER / f"weather_{candidate_dt.strftime('%Y%m%d%H%M')}.csv"
-		if not candidate_path.exists():
-			continue
-		saw_file = True
-		env_stack = build_env_data(
-			str(candidate_path), verbose=False, height=height, width=width
-		)
-		if env_stack is not None:
-			return candidate_path, env_stack
-
-	if not saw_file:
-		raise FileNotFoundError(
-			f"No weather CSV found for tick {tick} within {tolerance_minutes} minutes"
-		)
-	return None, None
+    from data_processing.data_loading import build_causal_env
+    return build_causal_env(tick, ENV_FOLDER, height, width, tolerance_minutes)
 
 
 def build_multimodal_input(prev_ticks, folder_path, norm_stats=None):
@@ -139,7 +111,8 @@ def build_multimodal_input(prev_ticks, folder_path, norm_stats=None):
 	frames = []
 	for tick in ticks:
 		# Cache-first: build_and_cache_frame reads cache if present, else builds+writes.
-		combined = build_and_cache_frame(tick, img_name="70km", verbose=False)
+		combined = build_and_cache_frame(tick, img_name="70km", folder_path_radar=folder_path,
+                                         folder_path_env=ENV_FOLDER, verbose=False)
 
 		if combined is None:
 			# Fallback: build inline (radar + env) without caching.

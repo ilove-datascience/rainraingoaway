@@ -176,40 +176,13 @@ def _get_cache_paths(cache_dir, radar_name, decoder_version=LEGACY):
 
 
 def _read_cache(cache_file, metadata_file, radar_path, env_path, decoder_version=LEGACY):
-    if not cache_file.exists() or not metadata_file.exists():
-        return None
-
-    try:
-        metadata = json.loads(metadata_file.read_text())
-    except (json.JSONDecodeError, OSError):
-        return None
-
-    if metadata.get("decoder_version", LEGACY) != decoder_version:
-        return None
-    if metadata.get("radar_cleaning_version") != RADAR_CLEANING_VERSION:
-        return None
-
-    try:
-        return np.load(cache_file)
-    except Exception:
-        return None
+    from data_processing.causal_cache import read
+    return read(cache_file, metadata_file, radar_path, env_path, decoder_version, RADAR_CLEANING_VERSION)
 
 
-def _write_cache(cache_file, metadata_file, radar_path, env_path, array, decoder_version=LEGACY):
-    cache_file = Path(cache_file)
-    metadata_file = Path(metadata_file)
-    cache_file.parent.mkdir(parents=True, exist_ok=True)
-    np.save(cache_file, array)
-
-    metadata = {
-        "decoder_version": decoder_version,
-        "radar_mtime": os.path.getmtime(radar_path),
-        "env_mtime": os.path.getmtime(env_path),
-        "radar_cleaning_version": RADAR_CLEANING_VERSION,
-        "shape": list(array.shape),
-        "dtype": str(array.dtype),
-    }
-    metadata_file.write_text(json.dumps(metadata, indent=2))
+def _write_cache(cache_file, metadata_file, radar_path, env_path, array, decoder_version=LEGACY, expected=None):
+    from data_processing.causal_cache import write
+    write(cache_file, metadata_file, radar_path, env_path, array, decoder_version, RADAR_CLEANING_VERSION, expected)
 
 
 def _load_multimodal_frame(task):
@@ -233,6 +206,8 @@ def _load_multimodal_frame(task):
                         print(f"loaded {file_name} from cache with shape {cached_array.shape}")
                 return cached_array.astype(np.float32), 'ok', radar_name, env_file_name
 
+        from data_processing.causal_cache import sources
+        expected = sources(radar_path, env_path)
         radar_grid = remove_small_echoes(decode_png(radar_path, decoder_version))
 
         env_stack = build_env_data(
@@ -240,6 +215,7 @@ def _load_multimodal_frame(task):
             verbose=False,
             height=radar_grid.shape[0],
             width=radar_grid.shape[1],
+            as_of=datetime.strptime(radar_name, "%Y%m%d%H%M"),
         )
         if env_stack is None:
             return None, 'incomplete_env', radar_name, env_file_name
@@ -254,7 +230,7 @@ def _load_multimodal_frame(task):
                 radar_path,
                 env_path,
                 combined_stack,
-                decoder_version,
+                decoder_version, expected=expected,
             )
 
         if verbose:
@@ -268,98 +244,66 @@ def _load_multimodal_frame(task):
         return None, 'error', radar_name, env_file_name
 
 
+def causal_weather_paths(tick, folder_path_env, tolerance_minutes=ENV_TICK_TOLERANCE_MINUTES):
+    """Prefer the frame timestamp, then earlier five-minute files only."""
+    cutoff = datetime.strptime(str(tick), "%Y%m%d%H%M")
+    return [Path(folder_path_env) / f"weather_{cutoff-timedelta(minutes=offset):%Y%m%d%H%M}.csv"
+            for offset in range(0, tolerance_minutes+1, 5)]
+
+
 def _find_env_csv(tick, folder_path_env, tolerance_minutes=ENV_TICK_TOLERANCE_MINUTES):
-    """Return a weather CSV path usable for `tick`, trying nearby ticks if needed.
+    return next((str(p) for p in causal_weather_paths(tick, folder_path_env, tolerance_minutes) if p.is_file()), None)
 
-    Radar and weather are scraped on independent cadences, so their timestamps
-    can drift a few minutes apart. Search outward in 5-minute steps before
-    giving up.
-    """
-    exact_path = os.path.join(folder_path_env, f"weather_{tick}.csv")
-    if os.path.exists(exact_path):
-        return exact_path
 
-    tick_dt = datetime.strptime(str(tick), "%Y%m%d%H%M")
-    for offset in range(5, tolerance_minutes + 1, 5):
-        for candidate_dt in (tick_dt - timedelta(minutes=offset), tick_dt + timedelta(minutes=offset)):
-            candidate_path = os.path.join(
-                folder_path_env, f"weather_{candidate_dt.strftime('%Y%m%d%H%M')}.csv"
-            )
-            if os.path.exists(candidate_path):
-                return candidate_path
-
-    return None
+def build_causal_env(tick, folder_path_env, height, width, tolerance_minutes=ENV_TICK_TOLERANCE_MINUTES):
+    """Find complete observations no later than the radar frame timestamp."""
+    cutoff = datetime.strptime(str(tick), "%Y%m%d%H%M")
+    for path in causal_weather_paths(tick, folder_path_env, tolerance_minutes):
+        if not path.is_file():
+            continue
+        try:
+            env = build_env_data(path, verbose=False, height=height, width=width, as_of=cutoff)
+        except (ValueError, OSError):
+            continue
+        if env is not None:
+            return path, env
+    return None, None
 
 
 def build_and_cache_frame(tick, img_name="70km", folder_path_radar=None,
                           folder_path_env=None, cache_dir=None, verbose=True, decoder_version=LEGACY):
-    """Build the 7-channel multimodal frame for one tick and write it to cache.
-
-    Returns the [7, H, W] float32 array on success, or None if the radar PNG or
-    the matching weather CSV is missing/incomplete (caller can retry later).
-    Never raises for missing env — designed to be safe to call from the scraper.
-    """
+    """Load a verified causal frame, or try older weather files within 15 minutes."""
+    from data_processing.causal_cache import sources
     base = Path(__file__).resolve().parents[2]
-    if folder_path_radar is None:
-        folder_path_radar = str(base / "data" / img_name / "png")
-    if folder_path_env is None:
-        folder_path_env = str(base / "data" / "environment")
-    if cache_dir is None:
-        cache_dir = os.path.join(
-            Path(folder_path_radar).resolve().parents[1], "data", "multimodal_cache"
-        )
-
-    radar_name = str(tick)
-    radar_path = os.path.join(folder_path_radar, f"{radar_name}.png")
-
-    if not os.path.exists(radar_path):
-        if verbose:
-            print(f"cache skip {radar_name}: radar png missing")
+    radar_dir = Path(folder_path_radar) if folder_path_radar is not None else base/'data'/img_name/'png'
+    env_dir = Path(folder_path_env) if folder_path_env is not None else base/'data/environment'
+    cache_dir = Path(cache_dir) if cache_dir is not None else base/'data/multimodal_cache'
+    radar_path = radar_dir / f"{tick}.png"
+    if not radar_path.is_file():
         return None
-
-    env_path = _find_env_csv(tick, folder_path_env)
-    if env_path is None:
-        if verbose:
-            print(
-                f"cache skip {radar_name}: no weather CSV within "
-                f"{ENV_TICK_TOLERANCE_MINUTES} min of weather_{radar_name}.csv"
-            )
-        return None
-
-    # Already cached? Return the cached array.
-    cache_dir_path, cache_file, metadata_file = _get_cache_paths(cache_dir, radar_name, decoder_version)
-    cached = _read_cache(cache_file, metadata_file, radar_path, env_path, decoder_version)
-    if cached is not None:
-        return cached.astype(np.float32)
-
-    try:
-        radar_grid = remove_small_echoes(decode_png(radar_path, decoder_version))
-
-        env_stack = build_env_data(
-            env_path, verbose=False,
-            height=radar_grid.shape[0], width=radar_grid.shape[1],
-        )
-        if env_stack is None:
+    _, cache, metadata = _get_cache_paths(cache_dir, str(tick), decoder_version)
+    cutoff = datetime.strptime(str(tick), "%Y%m%d%H%M")
+    for env_path in causal_weather_paths(tick, env_dir):
+        if not env_path.is_file():
+            continue
+        try:
+            cached = _read_cache(cache, metadata, radar_path, env_path, decoder_version)
+            if cached is not None:
+                return cached
+            expected = sources(radar_path, env_path)
+            # Read radar again on a fallback so its source identity matches.
+            radar = remove_small_echoes(decode_png(radar_path, decoder_version))
+            env = build_env_data(env_path, verbose=False, height=radar.shape[0],
+                                 width=radar.shape[1], as_of=cutoff)
+            if env is None:
+                continue
+            combined = np.concatenate([radar[None], env], axis=0).astype(np.float32)
+            _write_cache(cache, metadata, radar_path, env_path, combined, decoder_version, expected=expected)
+            return combined
+        except (ValueError, OSError) as exc:
             if verbose:
-                print(f"cache skip {radar_name}: env data incomplete")
-            return None
-
-        combined = np.concatenate(
-            [radar_grid[np.newaxis, :, :], env_stack], axis=0
-        ).astype(np.float32)
-
-        _write_cache(
-            cache_dir_path / f"{radar_name}.npy",
-            cache_dir_path / f"{radar_name}.json",
-            radar_path, env_path, combined, decoder_version,
-        )
-        if verbose:
-            print(f"cached multimodal frame {radar_name} shape {combined.shape}")
-        return combined
-    except Exception as exc:
-        if verbose:
-            print(f"cache failed for {radar_name}: {exc}")
-        return None
+                print(f"cache skip {tick}: {type(exc).__name__}")
+    return None
 
 
 def load_data_multimodal(folder_path_radar, folder_path_env, total=None, verbose=True, num_workers=None, use_cache=True, cache_dir=None, decoder_version=LEGACY):

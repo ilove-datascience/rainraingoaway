@@ -44,11 +44,11 @@ class RadarCodecTests(unittest.TestCase):
         array=np.zeros((7,2,2),dtype=np.float32)
         _write_cache(old,oldmeta,self.path,self.path,array,LEGACY)
         meta=json.loads(oldmeta.read_text());meta.pop('decoder_version');oldmeta.write_text(json.dumps(meta))
-        self.assertIsNotNone(_read_cache(old,oldmeta,None,None,LEGACY))
-        self.assertIsNone(_read_cache(old,oldmeta,None,None,SOURCE))
+        self.assertIsNone(_read_cache(old,oldmeta,self.path,self.path,LEGACY))
+        self.assertIsNone(_read_cache(old,oldmeta,self.path,self.path,SOURCE))
         _write_cache(new,newmeta,self.path,self.path,array,SOURCE)
-        self.assertIsNotNone(_read_cache(new,newmeta,None,None,SOURCE))
-        self.assertIsNone(_read_cache(new,newmeta,None,None,LEGACY))
+        self.assertIsNotNone(_read_cache(new,newmeta,self.path,self.path,SOURCE))
+        self.assertIsNone(_read_cache(new,newmeta,self.path,self.path,LEGACY))
 
     def test_model_contract_prevents_mixing(self):
         model=self.root/'model.pkl';model.write_bytes(b'checkpoint')

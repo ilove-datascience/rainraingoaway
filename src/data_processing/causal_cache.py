@@ -1,0 +1,70 @@
+"""Content-identified frame caches; mixed generations fail closed."""
+import hashlib
+import io
+import json
+import os
+from pathlib import Path
+import uuid
+import numpy as np
+
+VERSION = 'causal_weather_content_v1'
+
+def identity(path):
+    path = Path(path).resolve()
+    return {'path': str(path), 'sha256': hashlib.sha256(path.read_bytes()).hexdigest()}
+
+def sources(radar, weather):
+    return {'radar': identity(radar), 'weather': identity(weather)}
+
+def valid(array):
+    return (isinstance(array, np.ndarray) and array.ndim == 3
+            and array.shape[0] == 7 and min(array.shape[1:]) > 0
+            and array.dtype == np.float32 and np.isfinite(array).all())
+
+def read(cache, metadata, radar, weather, decoder, cleaning):
+    try:
+        meta = json.loads(Path(metadata).read_text(encoding='utf-8'))
+        if not isinstance(meta, dict):
+            return None
+        if (meta.get('cache_version') != VERSION or meta.get('decoder_version') != decoder
+                or meta.get('radar_cleaning_version') != cleaning
+                or meta.get('sources') != sources(radar, weather)):
+            return None
+        data = Path(cache).read_bytes()
+        if hashlib.sha256(data).hexdigest() != meta['array_sha256']:
+            return None
+        array = np.load(io.BytesIO(data), allow_pickle=False)
+        if not valid(array) or list(array.shape) != meta['shape']:
+            if hasattr(array, 'close'):
+                array.close()
+            return None
+        return array
+    except (OSError, ValueError, KeyError, TypeError, EOFError):
+        return None
+
+def write(cache, metadata, radar, weather, array, decoder, cleaning, expected=None):
+    if not valid(array):
+        raise ValueError('Invalid multimodal frame')
+    current = sources(radar, weather)
+    if expected is not None and current != expected:
+        raise ValueError('Source changed during frame construction')
+    buffer = io.BytesIO()
+    np.save(buffer, array, allow_pickle=False)
+    data = buffer.getvalue()
+    meta = dict(cache_version=VERSION, decoder_version=decoder, radar_cleaning_version=cleaning,
+                sources=current, array_sha256=hashlib.sha256(data).hexdigest(),
+                shape=list(array.shape), dtype=str(array.dtype))
+    cache, metadata = Path(cache), Path(metadata)
+    cache.parent.mkdir(parents=True, exist_ok=True)
+    token = uuid.uuid4().hex
+    first = cache.with_name(cache.name + '.' + token + '.tmp')
+    second = metadata.with_name(metadata.name + '.' + token + '.tmp')
+    try:
+        first.write_bytes(data)
+        second.write_text(json.dumps(meta, indent=2), encoding='utf-8')
+        # Each replacement is atomic; the checksum detects an interleaved pair.
+        os.replace(first, cache)
+        os.replace(second, metadata)
+    finally:
+        first.unlink(missing_ok=True)
+        second.unlink(missing_ok=True)
