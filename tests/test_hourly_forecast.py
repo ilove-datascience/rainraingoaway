@@ -201,6 +201,16 @@ class HourlyIntegrationTests(unittest.IsolatedAsyncioTestCase):
         await module.hourly_forecast_text(self.cache, 42, NOW.date(), NOW+timedelta(minutes=5))
         self.assertEqual(self.fetch.call_count, 2)
 
+    async def test_explicit_refresh_bypasses_cache_but_shares_locations(self):
+        await module.hourly_forecast_text(self.cache, 42, NOW.date(), NOW)
+        self.assertEqual(self.fetch.call_count, 1)
+        await module.hourly_forecast_text(self.cache, 42, NOW.date(), NOW, refresh=True)
+        self.assertEqual(self.fetch.call_count, 2)
+        self.fetch.side_effect = requests.Timeout()
+        self.assertIsNone(await module.hourly_forecast_text(
+            self.cache, 42, NOW.date(), NOW, refresh=True))
+        self.assertEqual(self.fetch.call_count, 3)
+
     async def test_no_location_uses_labelled_reference_but_db_failure_does_not(self):
         with patch.object(module, '_locations', return_value=[]):
             text = await module.hourly_forecast_text(self.cache, 42, NOW.date(), NOW)

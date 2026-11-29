@@ -10,7 +10,7 @@ import requests
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.error import BadRequest, Forbidden, RetryAfter
 
-from telegram_code.daily_forecast import _sg_time, fetch_scheduled_forecast, forecast_detail_lines
+from telegram_code.daily_forecast import _sg_time, fetch_daily_forecast, fetch_scheduled_forecast, forecast_detail_lines
 from telegram_code.hourly_forecast import hourly_forecast_text
 
 
@@ -108,7 +108,7 @@ def format_bulletin(forecast, slot, now, hourly=None):
     now = _sg_time(now)
     target = now.date() + timedelta(days=slot == 'night')
     title = {'morning': "Today's weather", 'noon': 'Midday weather update',
-             'night': "Tomorrow's weather"}[slot]
+             'night': "Tomorrow's weather", 'current': 'Current forecast'}[slot]
     start, end = forecast['valid_from'], forecast['valid_until']
     detail = '\n'.join(forecast_detail_lines(forecast, now, target, include_timeline=not hourly))
     if hourly:
@@ -119,6 +119,31 @@ def format_bulletin(forecast, slot, now, hourly=None):
             f'Valid {start:%d %b %H:%M}–{end:%d %b %H:%M} SGT\n'
             f"Singapore-wide · NEA/MSS · Issued {forecast['issued_at']:%d %b %H:%M} SGT\n\n"
             'Manage these updates: /weatheralerts')
+
+
+async def current_forecast_command(update, context):
+    """Refresh both providers on demand; use the scheduled bulletin layout."""
+    now = _sg_time()
+    try:
+        forecast = await asyncio.to_thread(fetch_daily_forecast, now)
+    except (requests.RequestException, ValueError, TypeError) as exc:
+        LOGGER.warning('Current forecast unavailable: %s', type(exc).__name__)
+        forecast = None
+    if forecast is None:
+        await update.effective_message.reply_text(
+            'The latest forecast is unavailable right now. Please try again shortly.')
+        return
+    try:
+        hourly = await hourly_forecast_text(context.application.bot_data,
+            update.effective_chat.id, now.date(), now, refresh=True)
+    except Exception as exc:
+        LOGGER.warning('Current hourly forecast unavailable: %s', type(exc).__name__)
+        hourly = None
+    text = format_bulletin(forecast, 'current', now, hourly=hourly)
+    if not hourly:
+        text += '\n\nHourly rain percentages are unavailable right now.'
+    # No reply_markup: keep the user's persistent keyboard exactly as it is.
+    await update.effective_message.reply_text(text, disable_web_page_preview=True)
 
 
 def _lock(context):

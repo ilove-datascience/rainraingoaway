@@ -4,6 +4,7 @@ from contextlib import closing
 from datetime import datetime, timedelta
 import logging
 import math
+import time
 
 import requests
 
@@ -75,7 +76,7 @@ def fetch_hourly(latitude, longitude, target_date):
         return parse_hourly(response.json(), target_date)
 
 
-async def _cached_hourly(bot_data, latitude, longitude, target_date, now):
+async def _cached_hourly(bot_data, latitude, longitude, target_date, now, refresh_after=None):
     cache = bot_data.setdefault('hourly_forecast_cache', {})
     for old_key, value in list(cache.items()):
         if not value['lock'].locked() and value.get('until', now) < now:
@@ -83,14 +84,15 @@ async def _cached_hourly(bot_data, latitude, longitude, target_date, now):
     key = (round(latitude, 2), round(longitude, 2), target_date)
     entry = cache.setdefault(key, {'lock': asyncio.Lock()})
     async with entry['lock']:
-        if now < entry.get('until', now):
+        if (now < entry.get('until', now) and
+                (refresh_after is None or entry.get('fetched_at', 0) >= refresh_after)):
             return entry['rows']
         try:
             rows = await asyncio.to_thread(fetch_hourly, *key)
         except (requests.RequestException, ValueError, TypeError) as exc:
             LOGGER.warning('Hourly forecast unavailable: %s', type(exc).__name__)
             rows = None
-        entry.update(rows=rows, until=now+timedelta(minutes=15 if rows else 5))
+        entry.update(rows=rows, until=now+timedelta(minutes=15 if rows else 5), fetched_at=time.perf_counter_ns())
         return rows
 
 
@@ -141,8 +143,9 @@ def format_hourly_location(label, rows, target_date, now, max_windows=3):
     return '\n'.join(lines)
 
 
-async def hourly_forecast_text(bot_data, chat_id, target_date, now=None):
+async def hourly_forecast_text(bot_data, chat_id, target_date, now=None, *, refresh=False):
     now = _sg_time(now)
+    refresh_after = time.perf_counter_ns() if refresh else None
     try:
         locations = await asyncio.to_thread(_locations, chat_id)
     except Exception as exc:
@@ -156,7 +159,7 @@ async def hourly_forecast_text(bot_data, chat_id, target_date, now=None):
             lat, lon = float(location['latitude']), float(location['longitude'])
             if not math.isfinite(lat) or not math.isfinite(lon) or not -90 <= lat <= 90 or not -180 <= lon <= 180:
                 raise ValueError('Invalid location')
-            rows = await _cached_hourly(bot_data, lat, lon, target_date, now)
+            rows = await _cached_hourly(bot_data, lat, lon, target_date, now, refresh_after)
         except (KeyError, ValueError, TypeError):
             rows = None
         return rows, format_hourly_location(label, rows, target_date, now,

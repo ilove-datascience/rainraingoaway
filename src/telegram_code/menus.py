@@ -34,8 +34,8 @@ def button(text, action):
 
 def main_menu(chat_id=None):
     return MenuLayout([
-        [button('My forecast', 'forecast'), button('Current radar', 'radar')],
-        [button('Locations & alerts', 'locations')],
+        [button('Current forecast', 'current_forecast'), button('My forecast', 'forecast')],
+        [button('Current radar', 'radar'), button('Locations & alerts', 'locations')],
         [button('Help', 'help'), button('Close', 'close')],
     ])
 
@@ -80,6 +80,7 @@ async def open_menu_page(update, context, page='home', note=None):
         markup = main_menu(update.effective_chat.id)
     elif page == 'help':
         text = ('How to use this bot\n\n'
+                'Current forecast — refresh today’s outlook and hourly rain chances, in the daily-update format.\n'
                 'My forecast — check all saved locations now.\n'
                 'Current radar — see the latest observed rain.\n'
                 'Locations & alerts — add a place, then tap its name to manage it or switch rain alerts on/off. '
@@ -166,7 +167,7 @@ async def menu_text(update, context, model=None, folder_path=None, norm_stats=No
     text = update.effective_message.text
     action = menu_state(update, context).get('actions', {}).get(text)
     if action is None:
-        action = {'My forecast': 'forecast', 'Current radar': 'radar',
+        action = {'Current forecast': 'current_forecast', 'My forecast': 'forecast', 'Current radar': 'radar',
                   'Locations & alerts': 'locations', 'Help': 'help', 'Close': 'close'}.get(text)
     if action is None:
         await update.effective_message.reply_text('That option is no longer active. Use /menu to choose again.')
@@ -181,6 +182,10 @@ async def dispatch_menu_action(update, context, action, model=None, folder_path=
         return await close_menu(update, context)
     if action in ('home', 'locations', 'alerts', 'help'):
         return await open_menu_page(update, context, action)
+    if action == 'current_forecast':
+        from telegram_code.weather_schedule import current_forecast_command
+        await bounded_weather_reply(current_forecast_command)(update, context)
+        return ConversationHandler.END
     if action in ('setup', 'change', 'add'):
         from telegram_code.methods import start, change_location
         from telegram_code.group_locations import add_location_button

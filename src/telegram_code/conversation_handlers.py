@@ -15,7 +15,7 @@ def get_conversation_handler(model=None, folder_path=None, norm_stats=None):
     return ConversationHandler(
         per_user=False,  # One shared setup conversation per chat.
         entry_points=[
-            MessageHandler(filters.Regex(r'^(My forecast|Current radar|Locations & alerts|Help|Close|‹ Back|\+ Add location|Set up Main location|Change location|Remove location|Turn off all alerts|Turn alerts (?:on|off) · .+|Confirm remove · .+|[✓○] .+)$'),
+            MessageHandler(filters.Regex(r'^(Current forecast|My forecast|Current radar|Locations & alerts|Help|Close|‹ Back|\+ Add location|Set up Main location|Change location|Remove location|Turn off all alerts|Turn alerts (?:on|off) · .+|Confirm remove · .+|[✓○] .+)$'),
                            partial(menu_text, model=model, folder_path=folder_path, norm_stats=norm_stats)),
             CallbackQueryHandler(partial(menu_callback, model=model, folder_path=folder_path,
                                          norm_stats=norm_stats), pattern=r'^menu:'),

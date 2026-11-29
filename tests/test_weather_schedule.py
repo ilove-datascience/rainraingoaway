@@ -371,6 +371,7 @@ class BotWiringTests(unittest.TestCase):
         application = Mock()
         application.builder.return_value.bot.return_value.build.return_value = app
         env = dict(logging=logging, partial=partial, Application=application,
+                   bounded_weather_reply=lambda callback: callback,
                    CommandHandler=CommandHandler, CallbackQueryHandler=CallbackQueryHandler,
                    MessageHandler=MessageHandler, filters=filters,
                    load_token=lambda: 'test', CuteBot=Mock(), HTTPXRequest=Mock(),

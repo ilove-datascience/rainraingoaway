@@ -136,7 +136,8 @@ In a private chat or group with the bot:
 - `/start`: register your location and choose an alert mode.
 - `/menu`: show the buttons (and leave any unfinished setup).
 - `/cancel`: cancel setup and clear the buttons.
-- **My forecast**: request a forecast for your saved location.
+- **Current forecast**: fetch the latest valid daily outlook and refresh hourly rain percentages for saved locations, using the scheduled bulletin layout. It covers today’s remaining hours and keeps the keyboard open.
+- **My forecast**: request a short-range forecast for your saved location.
 - **Current radar** or `/actual`: request the latest radar snapshot.
 - `/weather`: request the official Singapore daily outlook and temperature range.
 - **Weather updates** or `/weatheralerts`: turn all scheduled daily forecasts on or off.

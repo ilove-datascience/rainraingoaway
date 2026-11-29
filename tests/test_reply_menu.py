@@ -59,7 +59,7 @@ async def test_menu_opens_persistent_keyboard_and_second_command_removes_it(flow
     markup = update.message.reply_text.await_args.kwargs['reply_markup']
     assert isinstance(markup, ReplyKeyboardMarkup)
     assert markup.is_persistent and not markup.one_time_keyboard
-    assert [len(row) for row in markup.keyboard] == [2, 1, 2]
+    assert [len(row) for row in markup.keyboard] == [2, 2, 2]
     assert menus.menu_state(update, context)['open']
     await menus.show_menu(update, context)
     assert isinstance(update.message.reply_text.await_args.kwargs['reply_markup'], ReplyKeyboardRemove)
@@ -170,3 +170,18 @@ def test_forecast_handlers_do_not_remove_keyboard():
     tree = ast.parse(path.read_text(encoding='utf-8'))
     for node in ast.walk(tree):
         assert not (isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == 'ReplyKeyboardRemove')
+
+
+@immediate_test
+async def test_current_forecast_routes_to_bulletin_and_keeps_menu(flow, monkeypatch):
+    from telegram_code import weather_schedule
+    update, context, _ = flow
+    handler = AsyncMock()
+    monkeypatch.setattr(weather_schedule, 'current_forecast_command', handler)
+    monkeypatch.setattr(menus, 'bounded_weather_reply', lambda callback: callback)
+    await menus.show_menu(update, context)
+    press(update, 'Current forecast')
+    await menus.menu_text(update, context)
+    handler.assert_awaited_once_with(update, context)
+    assert menus.menu_state(update, context)['open']
+    update.message.reply_text.assert_awaited_once()
