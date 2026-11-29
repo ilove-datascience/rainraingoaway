@@ -68,3 +68,30 @@ def test_actual_weather_rows_obey_frame_timestamp(tmp_path):
     path.write_text(header+'2026-11-15T12:00:00+08:00,103.8,1.3,80,30,90,5\n')
     selected,frame=build_causal_env(202611151200,tmp_path,2,2)
     assert selected==path and frame.shape==(6,2,2)
+
+
+def test_cache_read_rejects_source_change_during_array_read(tmp_path, monkeypatch):
+    radar = tmp_path/'radar'; weather = tmp_path/'weather'
+    radar.write_bytes(b'r'); weather.write_bytes(b'old')
+    cache = tmp_path/'frame.npy'; meta = tmp_path/'frame.json'
+    module._write_cache(cache, meta, radar, weather, np.ones((7,2,2), np.float32))
+    original = Path.read_bytes
+    def read(path):
+        data = original(path)
+        if path == cache:
+            weather.write_bytes(b'new')
+        return data
+    monkeypatch.setattr(Path, 'read_bytes', read)
+    assert module._read_cache(cache, meta, radar, weather) is None
+
+
+def test_uncached_fallback_rejects_nonfinite_weather(tmp_path):
+    from data_processing.data_loading import build_causal_env
+    header = 'timestamp,longitude,latitude,humidity,temperature,wind_dir,wind_speed\n'
+    (tmp_path/'weather_202611151200.csv').write_text(
+        header+'2026-11-15T12:00:00+08:00,103.8,1.3,80,inf,90,5\n')
+    (tmp_path/'weather_202611151155.csv').write_text(
+        header+'2026-11-15T11:55:00+08:00,103.8,1.3,80,30,90,5\n')
+    selected, frame = build_causal_env(202611151200, tmp_path, 2, 2)
+    assert selected.name == 'weather_202611151155.csv'
+    assert np.isfinite(frame).all()

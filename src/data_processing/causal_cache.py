@@ -38,6 +38,9 @@ def read(cache, metadata, radar, weather, decoder, cleaning):
             if hasattr(array, 'close'):
                 array.close()
             return None
+        # A scraper can replace a source while the cached array is being read.
+        if meta['sources'] != sources(radar, weather):
+            return None
         return array
     except (OSError, ValueError, KeyError, TypeError, EOFError):
         return None

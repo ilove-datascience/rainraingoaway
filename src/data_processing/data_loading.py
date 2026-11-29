@@ -381,6 +381,8 @@ def build_env_data(env_path, verbose=True, height=120, width=217, as_of=None):
 
     env_df = env_df.drop(columns=[column for column in ["timestamp", "station_name"] if column in env_df.columns])
     env_df = env_df.dropna(subset=required_cols)
+    # Keep both cached and uncached paths free of non-finite observations.
+    env_df = env_df[np.isfinite(env_df[required_cols].to_numpy(dtype=float)).all(axis=1)]
 
     if env_df.empty:
         if verbose:
