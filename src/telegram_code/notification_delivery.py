@@ -9,6 +9,7 @@ from telegram_code.forecast_policy import sg_now
 from telegram_code.rain_state import ENDED, OBSERVED, CANCELLED, ENDING
 from telegram_code.notification_text import compose_notice
 from telegram_code.feedback_context import notification_feedback, with_feedback_prompt
+from runtime_timing import record_notification
 
 
 def settings_lock(context):
@@ -211,6 +212,7 @@ async def _deliver_notifications(context, reply_markup=None):
             # Protect every constituent event before any DB acknowledgement can fail.
             for event in items:
                 receipts[event['id']] = (event, *outcome)
+            record_notification(items, outcome[0], recorded_at=outcome[1] if outcome[0] == 'sent' else sg_now())
             for event in items:
                 try:
                     await asyncio.to_thread(finish_notification, *receipts[event['id']])

@@ -262,6 +262,9 @@ def _run_model_sync(model, folder_path, norm_stats=None, tick=None):
         dict containing prediction data, or None if input data is unavailable.
     """
 
+    from time import perf_counter
+    from runtime_timing import record_forecast
+    started = perf_counter()
     try:
         if tick is None:
             latest = get_latest_radar_png(folder_path)
@@ -283,6 +286,7 @@ def _run_model_sync(model, folder_path, norm_stats=None, tick=None):
             folder_path=folder_path,
             norm_stats=norm_stats
         )
+        input_seconds = perf_counter() - started
 
         device = next(model.parameters()).device
         x = x.to(device)
@@ -327,7 +331,7 @@ def _run_model_sync(model, folder_path, norm_stats=None, tick=None):
         # Match orientation used by your plotting code
         pred_plot = np.flipud(gated_prediction)
 
-        return {
+        result = {
             "prediction": pred_plot,
             "next_tick": next_tick,
             "observed_at": most_recent_tick,
@@ -343,6 +347,8 @@ def _run_model_sync(model, folder_path, norm_stats=None, tick=None):
 
             "prev_ticks": prev_ticks
         }
+        record_forecast(most_recent_tick, next_tick, perf_counter()-started, input_seconds)
+        return result
 
     except (FileNotFoundError, ValueError) as exc:
         print(f"run_model failed: {exc}")
