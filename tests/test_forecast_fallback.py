@@ -10,6 +10,9 @@ from unittest.mock import AsyncMock, Mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
 from telegram_code.feedback import FEEDBACK_PROMPT
 from telegram_code.feedback_context import location_row, reply_weather_photo
+from telegram_code.forecast_policy import radar_caption
+from datetime import datetime, timedelta
+from unittest.mock import patch
 
 
 class ForecastFallbackTests(unittest.IsolatedAsyncioTestCase):
@@ -121,6 +124,39 @@ class ForecastFallbackTests(unittest.IsolatedAsyncioTestCase):
         self.update.message.reply_photo.assert_not_awaited()
         self.assertIn('No radar image',self.update.message.reply_text.await_args.args[0])
         self.radar_feedback.assert_not_awaited()
+
+    async def test_old_radar_is_labelled_in_current_and_forecast_fallback_replies(self):
+        for handler, args in [('handle_actual', (self.context, '.')),
+                              ('send_group_actual', ('.', [])),
+                              ('send_actual_fallback', ('.', (1.3,103.8)))]:
+            with self.subTest(handler=handler), patch('telegram_code.forecast_policy.sg_now',
+                    return_value=datetime(2026,9,11,11,10)):
+                self.update.message.reply_photo.reset_mock()
+                self.env['build_radar_snapshot_plot'].return_value = (BytesIO(b'radar'), 'Actual radar')
+                self.env['build_group_actual'].return_value = (BytesIO(b'radar'), 'Group actual radar')
+                await self.env[handler](self.update, *args)
+                caption = self.update.message.reply_photo.await_args.kwargs['caption']
+                self.assertIn('OLDER RADAR · 20 min old', caption)
+                self.assertIn('may not reflect current conditions', caption)
+                self.assertNotEqual(self.update.message.reply_photo.await_args.kwargs.get('reply_markup'), 'removed')
+
+    async def test_location_db_failure_gives_reply_without_sending_generic_map(self):
+        self.env['list_locations'] = Mock(side_effect=OSError('database unavailable'))
+        for handler in ('handle_actual', 'handle_group_forecasts', 'handle_msg'):
+            with self.subTest(handler=handler):
+                args = (self.update, self.context, '.') if handler == 'handle_actual' else (self.update, self.context, None, '.')
+                await self.env[handler](*args)
+                self.assertIn('Saved locations are unavailable', self.update.message.reply_text.await_args.args[0])
+                self.update.message.reply_photo.assert_not_awaited()
+
+
+class RadarAgeTests(unittest.TestCase):
+    def test_existing_ten_minute_boundary_and_future_timestamp(self):
+        path = Path('202612021200.png')
+        observed = datetime(2026,12,2,12)
+        self.assertIn('Radar observation · 9 min old', radar_caption('caption', path, observed+timedelta(minutes=9, seconds=59)))
+        self.assertIn('OLDER RADAR · 10 min old', radar_caption('caption', path, observed+timedelta(minutes=10)))
+        self.assertIn('RADAR TIME UNVERIFIED', radar_caption('caption', path, observed-timedelta(seconds=1)))
 
 
 if __name__=='__main__':

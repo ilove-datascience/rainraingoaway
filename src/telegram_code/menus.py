@@ -74,6 +74,19 @@ async def close_menu(update, context):
     return ConversationHandler.END
 
 
+async def location_settings(update):
+    """Keep the existing keyboard usable when saved settings cannot be read."""
+    try:
+        rows = await asyncio.to_thread(list_locations, update.effective_chat.id)
+        mode = await asyncio.to_thread(get_user_mode, update.effective_chat.id) if rows else None
+        return rows, mode
+    except Exception as exc:
+        logger.warning('Location settings unavailable: %s', type(exc).__name__)
+        await update.effective_message.reply_text(
+            'Location settings are unavailable right now. Please try again shortly.')
+        return None
+
+
 async def open_menu_page(update, context, page='home', note=None):
     if page == 'home':
         text = 'What would you like to check?\nSend /menu again or tap Close to hide this menu.'
@@ -91,12 +104,14 @@ async def open_menu_page(update, context, page='home', note=None):
                 'Send /cancel to stop location setup. Send /menu again or tap Close to hide the menu.')
         markup = MenuLayout([navigation()])
     else:
-        rows = await asyncio.to_thread(list_locations, update.effective_chat.id)
+        settings = await location_settings(update)
+        if settings is None:
+            return ConversationHandler.END
+        rows, mode = settings
         if not rows:
             text = 'Save your first location to get forecasts and choose rain alerts.'
             markup = MenuLayout([[button('Set up Main location', 'setup')], navigation()])
         elif page == 'alerts':
-            mode = await asyncio.to_thread(get_user_mode, update.effective_chat.id)
             enabled = lambda row: mode == 'automatic' and bool(row['alerts_enabled'])
             count = sum(enabled(row) for row in rows)
             text = (f'Rain alerts · {count} of {len(rows)} locations on\n'
@@ -108,7 +123,6 @@ async def open_menu_page(update, context, page='home', note=None):
                 buttons.append([button('Turn off all alerts', 'off_all')])
             markup = MenuLayout(buttons + [navigation()])
         else:
-            mode = await asyncio.to_thread(get_user_mode, update.effective_chat.id)
             text = 'Locations & alerts\nTap a location to manage it. ✓ Alerts on · ○ Alerts off'
             buttons = [[button(f"{'✓' if mode == 'automatic' and row['alerts_enabled'] else '○'} {row['label']}",
                                f"location:{row['location_id']}")] for row in rows]
@@ -124,11 +138,13 @@ async def open_menu_page(update, context, page='home', note=None):
 
 
 async def open_location(update, context, identifier):
-    rows = await asyncio.to_thread(list_locations, update.effective_chat.id)
+    settings = await location_settings(update)
+    if settings is None:
+        return ConversationHandler.END
+    rows, mode = settings
     row = next((row for row in rows if str(row['location_id']) == identifier), None)
     if not row:
         return await open_menu_page(update, context, 'locations', 'That location is no longer saved.')
-    mode = await asyncio.to_thread(get_user_mode, update.effective_chat.id)
     enabled = mode == 'automatic' and bool(row['alerts_enabled'])
     text = f"{row['label']}\nRain alerts are {'on' if enabled else 'off'}.\n{row['latitude']}, {row['longitude']}"
     markup = MenuLayout([
@@ -218,7 +234,10 @@ async def dispatch_menu_action(update, context, action, model=None, folder_path=
         return await open_menu_page(update, context, 'alerts', None if saved else 'That location is no longer saved.')
     if action.startswith(('location:', 'remove:', 'confirm_remove:')):
         operation, identifier = action.split(':', 1)
-        rows = await asyncio.to_thread(list_locations, update.effective_chat.id)
+        settings = await location_settings(update)
+        if settings is None:
+            return ConversationHandler.END
+        rows, _ = settings
         row = next((row for row in rows if str(row['location_id']) == identifier), None)
         if not row:
             return await open_menu_page(update, context, 'locations', 'That location is no longer saved.')

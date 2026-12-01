@@ -208,10 +208,16 @@ async def handle_msg(update, context, model, folder_path, norm_stats=None):
     if update.message.text != "My forecast":
         await update.message.reply_text("Use /menu to choose an option, or share a location for a forecast.", reply_markup=None)
         return
-    if update.effective_chat.id < 0 or len(await asyncio.to_thread(list_locations, update.effective_chat.id)) > 1:
+    try:
+        grouped = update.effective_chat.id < 0 or len(await asyncio.to_thread(list_locations, update.effective_chat.id)) > 1
+        location = None if grouped else await asyncio.to_thread(get_location, update.effective_chat.id)
+    except Exception as exc:
+        print(f'Forecast location lookup unavailable: {type(exc).__name__}')
+        await update.message.reply_text('Saved locations are unavailable right now. Please try again shortly.')
+        return
+    if grouped:
         await handle_group_forecasts(update, context, model, folder_path, norm_stats)
         return
-    location = await asyncio.to_thread(get_location, update.effective_chat.id)
     if not location:
         await update.message.reply_text("Use /start to save your location first.", reply_markup=None)
         return
@@ -569,6 +575,8 @@ async def send_actual_fallback(update, folder_path, location, label='Main'):
     caption = "FORECAST DELAYED — SHOWING ACTUAL RADAR\n\n" + caption
     markup = await radar_feedback(update.effective_chat.id, location_row(location, label), latest_png)
     try:
+        from telegram_code.forecast_policy import radar_caption
+        caption = radar_caption(caption, latest_png)
         await reply_weather_photo(update, image, caption, markup)
     finally:
         image.close()
@@ -585,7 +593,12 @@ async def handle_actual(
         await update.message.reply_text("No radar images available yet.", reply_markup=None)
         return
 
-    rows = await asyncio.to_thread(list_locations, update.effective_chat.id)
+    try:
+        rows = await asyncio.to_thread(list_locations, update.effective_chat.id)
+    except Exception as exc:
+        print(f'Radar location lookup unavailable: {type(exc).__name__}')
+        await update.message.reply_text('Saved locations are unavailable right now. Please try again shortly.')
+        return
     if len(rows) > 6:
         await update.message.reply_text('This chat has more than 6 locations. Use /removelocation to reduce it to 6 before requesting a map.', reply_markup=None)
         return
@@ -602,6 +615,8 @@ async def handle_actual(
         return
     try:
         markup = await radar_feedback(update.effective_chat.id, rows, latest_png)
+        from telegram_code.forecast_policy import radar_caption
+        caption = radar_caption(caption, latest_png)
         await reply_weather_photo(update, plot_buffer, caption, markup)
     finally:
         plot_buffer.close()
@@ -851,7 +866,9 @@ async def send_group_actual(update, folder_path, rows):
         return
     markup = await radar_feedback(update.effective_chat.id, rows, latest)
     try:
-        await reply_weather_photo(update, image, 'Forecast delayed — showing observations\n'+caption, markup)
+        from telegram_code.forecast_policy import radar_caption
+        caption = radar_caption('Forecast delayed — showing observations\n'+caption, latest)
+        await reply_weather_photo(update, image, caption, markup)
     finally:
         image.close()
 
@@ -862,7 +879,12 @@ def build_group_actual(rows, path):
 
 
 async def handle_group_forecasts(update, context, model, folder_path, norm_stats=None):
-    rows = await asyncio.to_thread(list_locations, update.effective_chat.id)
+    try:
+        rows = await asyncio.to_thread(list_locations, update.effective_chat.id)
+    except Exception as exc:
+        print(f'Forecast location lookup unavailable: {type(exc).__name__}')
+        await update.message.reply_text('Saved locations are unavailable right now. Please try again shortly.')
+        return
     if not rows:
         await update.message.reply_text('Use /start to save your Main location first.', reply_markup=None)
         return

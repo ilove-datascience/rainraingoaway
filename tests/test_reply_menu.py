@@ -185,3 +185,41 @@ async def test_current_forecast_routes_to_bulletin_and_keeps_menu(flow, monkeypa
     handler.assert_awaited_once_with(update, context)
     assert menus.menu_state(update, context)['open']
     update.message.reply_text.assert_awaited_once()
+
+
+@pytest.mark.parametrize('reader', ['list_locations', 'get_user_mode'])
+@immediate_test
+async def test_location_lookup_failure_keeps_menu_and_allows_help_and_close(flow, monkeypatch, reader):
+    update, context, _ = flow
+    await menus.show_menu(update, context)
+    actions = dict(menus.menu_state(update, context)['actions'])
+    monkeypatch.setattr(menus, reader, Mock(side_effect=OSError('database unavailable')))
+    press(update, 'Locations & alerts')
+    await menus.menu_text(update, context)
+    assert 'unavailable' in update.message.reply_text.await_args.args[0]
+    assert 'reply_markup' not in update.message.reply_text.await_args.kwargs
+    assert menus.menu_state(update, context)['actions'] == actions
+    press(update, 'Help')
+    await menus.menu_text(update, context)
+    assert 'How to use' in update.message.reply_text.await_args.args[0]
+    await menus.show_menu(update, context)
+    assert isinstance(update.message.reply_text.await_args.kwargs['reply_markup'], ReplyKeyboardRemove)
+
+
+@immediate_test
+async def test_alert_save_failure_never_displays_success_and_can_retry(flow, monkeypatch):
+    update, context, rows = flow
+    await menus.open_location(update, context, '7')
+    setter = Mock(side_effect=OSError('database unavailable'))
+    monkeypatch.setattr(menus, 'set_location_alert', setter)
+    press(update, 'Turn alerts on · Office')
+    await menus.menu_text(update, context)
+    assert 'Could not save' in update.message.reply_text.await_args.args[0]
+    assert not rows[1]['alerts_enabled']
+    assert menus.menu_state(update, context)['actions']['Turn alerts on · Office'] == 'location_alert:7:1'
+    def save(*args):
+        rows[1]['alerts_enabled'] = True
+        return True
+    setter.side_effect = save
+    await menus.menu_text(update, context)
+    assert update.message.reply_text.await_args.kwargs['reply_markup'].keyboard[0][0].text == 'Turn alerts off · Office'

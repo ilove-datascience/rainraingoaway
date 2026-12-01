@@ -58,3 +58,37 @@ class CurrentForecastTests(IsolatedAsyncioTestCase):
         text = update.effective_message.reply_text.await_args.args[0]
         self.assertIn('Showers', text)
         self.assertIn('Hourly rain percentages are unavailable', text)
+
+    async def test_expiring_during_hourly_fetch_never_sends_outdated_bulletin(self):
+        now = datetime(2026, 12, 2, 12, tzinfo=SGT)
+        forecast = dict(outlook='Showers', low=25, high=32, issued_at=now,
+                        valid_from=now, valid_until=now+timedelta(seconds=5))
+        update = SimpleNamespace(effective_chat=SimpleNamespace(id=42),
+            effective_message=SimpleNamespace(reply_text=AsyncMock()))
+        context = SimpleNamespace(application=SimpleNamespace(bot_data={}))
+        clocks = iter([now, now+timedelta(seconds=6)])
+        with patch.object(module, '_sg_time', side_effect=lambda value=None: value or next(clocks)), \
+                patch.object(module, 'fetch_daily_forecast', return_value=forecast), \
+                patch.object(module, 'hourly_forecast_text', AsyncMock(return_value='70%')):
+            await module.current_forecast_command(update, context)
+        call = update.effective_message.reply_text.await_args
+        self.assertIn('expired while refreshing', call.args[0])
+        self.assertNotIn('70%', call.args[0])
+        self.assertNotIn('reply_markup', call.kwargs)
+
+    async def test_midnight_refresh_does_not_relabel_yesterdays_hourly_chances(self):
+        now = datetime(2026, 12, 2, 23, 59, 59, tzinfo=SGT)
+        forecast = dict(outlook='Showers', low=25, high=32, issued_at=now,
+                        valid_from=now, valid_until=now+timedelta(hours=12))
+        update = SimpleNamespace(effective_chat=SimpleNamespace(id=42),
+            effective_message=SimpleNamespace(reply_text=AsyncMock()))
+        context = SimpleNamespace(application=SimpleNamespace(bot_data={}))
+        clocks = iter([now, now+timedelta(seconds=2)])
+        with patch.object(module, '_sg_time', side_effect=lambda value=None: value or next(clocks)), \
+                patch.object(module, 'fetch_daily_forecast', return_value=forecast), \
+                patch.object(module, 'hourly_forecast_text', AsyncMock(return_value='Yesterday 70%')):
+            await module.current_forecast_command(update, context)
+        text = update.effective_message.reply_text.await_args.args[0]
+        self.assertIn('Current forecast · Thu 03 Dec', text)
+        self.assertNotIn('Yesterday 70%', text)
+        self.assertIn('Hourly rain percentages are unavailable', text)

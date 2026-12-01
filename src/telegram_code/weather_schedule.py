@@ -10,7 +10,7 @@ import requests
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
 from telegram.error import BadRequest, Forbidden, RetryAfter
 
-from telegram_code.daily_forecast import _sg_time, fetch_daily_forecast, fetch_scheduled_forecast, forecast_detail_lines
+from telegram_code.daily_forecast import _sg_time, _current, fetch_daily_forecast, fetch_scheduled_forecast, forecast_detail_lines
 from telegram_code.hourly_forecast import hourly_forecast_text
 
 
@@ -139,7 +139,14 @@ async def current_forecast_command(update, context):
     except Exception as exc:
         LOGGER.warning('Current hourly forecast unavailable: %s', type(exc).__name__)
         hourly = None
-    text = format_bulletin(forecast, 'current', now, hourly=hourly)
+    sent_at = _sg_time()
+    if not _current(forecast, sent_at):
+        await update.effective_message.reply_text(
+            'The forecast expired while refreshing. Please try again for the latest update.')
+        return
+    if sent_at.date() != now.date():
+        hourly = None  # Yesterday's hourly percentages cannot describe the new day.
+    text = format_bulletin(forecast, 'current', sent_at, hourly=hourly)
     if not hourly:
         text += '\n\nHourly rain percentages are unavailable right now.'
     # No reply_markup: keep the user's persistent keyboard exactly as it is.

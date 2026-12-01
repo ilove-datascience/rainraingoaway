@@ -10,6 +10,22 @@ def sg_now():
     return datetime.now(SG_TZ).replace(tzinfo=None)
 
 
+def radar_caption(caption, path, now=None):
+    """Label observation age at send time, using the existing ten-minute radar window."""
+    observed = datetime.strptime(path.stem, '%Y%m%d%H%M')
+    now = now or sg_now()
+    if now.tzinfo is not None:
+        now = now.astimezone(SG_TZ).replace(tzinfo=None)
+    age = now - observed
+    if age < timedelta(0):
+        note = 'RADAR TIME UNVERIFIED\nThe image timestamp is ahead of the current time.'
+    elif age >= timedelta(minutes=10):
+        note = f'OLDER RADAR · {int(age.total_seconds() // 60)} min old\nLatest update delayed; this may not reflect current conditions.'
+    else:
+        note = f'Radar observation · {int(age.total_seconds() // 60)} min old'
+    return note + '\n\n' + caption
+
+
 def is_fresh(prediction, now=None):
     if not prediction:
         return False
