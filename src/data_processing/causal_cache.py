@@ -13,6 +13,37 @@ def identity(path):
     path = Path(path).resolve()
     return {'path': str(path), 'sha256': hashlib.sha256(path.read_bytes()).hexdigest()}
 
+
+def snapshot(path):
+    """Hash the same immutable bytes that the caller will decode."""
+    path = Path(path).resolve()
+    data = path.read_bytes()
+    return data, {'path': str(path), 'sha256': hashlib.sha256(data).hexdigest()}
+
+
+def recover_weather_bounds(meta, weather, tick):
+    """Enrich legacy diagnostics only; never rewrite or invalidate a usable cache."""
+    if meta.get('weather_observation_bounds') is not None:
+        return meta
+    try:
+        from datetime import datetime
+        import pandas as pd
+        from data_processing.data_loading import _select_env_rows
+        from runtime_timing import observation_bounds
+        data, source = snapshot(weather)
+        if source != meta['sources']['weather']:
+            return meta
+        _, times = _select_env_rows(pd.read_csv(io.BytesIO(data)), datetime.strptime(tick, '%Y%m%d%H%M'))
+        bounds = observation_bounds(times) if times is not None else None
+        if bounds:
+            return dict(meta, weather_observation_bounds=bounds,
+                        weather_bounds_origin='reconstructed_matching_source')
+    except Exception:
+        # Optional diagnostic recovery must not make a verified array unusable.
+        pass
+    return meta
+
+
 def sources(radar, weather):
     return {'radar': identity(radar), 'weather': identity(weather)}
 
@@ -38,6 +69,7 @@ def read(cache, metadata, radar, weather, decoder, cleaning):
             if hasattr(array, 'close'):
                 array.close()
             return None
+        meta = recover_weather_bounds(meta, weather, Path(radar).stem)
         # A scraper can replace a source while the cached array is being read.
         if meta['sources'] != sources(radar, weather):
             return None

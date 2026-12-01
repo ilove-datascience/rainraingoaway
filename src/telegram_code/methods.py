@@ -115,22 +115,8 @@ def build_multimodal_input(prev_ticks, folder_path, norm_stats=None):
                                          folder_path_env=ENV_FOLDER, verbose=False)
 
 		if combined is None:
-			# Fallback: build inline (radar + env) without caching.
-			radar_path = os.path.join(folder_path, f"{tick}.png")
-
-			intensity_points = png_to_xy_intensity(radar_path, include_zero=True)
-			intensity_grid = points_to_intensity_grid(intensity_points)
-			radar_grid = remove_small_echoes(np.asarray(intensity_grid, dtype=np.float32) / 100.0)
-
-			env_path, env_stack = _find_usable_env_path(
-				tick, height=radar_grid.shape[0], width=radar_grid.shape[1]
-			)
-			if env_stack is None:
-				raise ValueError(f"Missing/incomplete env data for tick {tick}")
-
-			combined = np.concatenate([radar_grid[np.newaxis, :, :], env_stack], axis=0)
-			from runtime_timing import frame_selected
-			frame_selected('inline', tick=str(tick))
+			from data_processing.data_loading import build_inline_frame
+			combined = build_inline_frame(tick, os.path.join(folder_path, f"{tick}.png"), ENV_FOLDER)
 
 		frames.append(combined.astype(np.float32))
 

@@ -1,5 +1,7 @@
 # Local warning timing instrumentation
 
+December 2 local follow-up: [fallback input provenance](fallback_input_provenance.md) supersedes the inline/old-cache unknown-source limits below where capture or matching-source reconstruction succeeds. Inline decoding now uses captured bytes; older caches can recover weather bounds read-only with explicit reconstruction labeling. Unknown/unrecoverable evidence still fails completeness. Remote rollout remains unverified; this does not change model acceptance criteria.
+
 Prepared while remote deployment is on hold. This branch adds diagnostics only; it does not change the model, freshness rules, notification decisions or retry behavior.
 
 December1 update: schema2 implementation and offline report are now complete for the bounded scope in [warning_timing_schema_v2.md](warning_timing_schema_v2.md). The descriptions below of the original two hooks remain valid, but they are now accompanied by process/session sequencing, queue opportunity/attempt outcomes, worker starts, immutable verified cache provenance, checkpoint identity, committed outbox creation, claim/cancellation/abandonment and send-batch records. Selected weather observation bounds are stored on newly built cache metadata and reported as ages relative to the radar frame. Inline fallback and older caches retain explicit unknown provenance rather than changing input selection or cache acceptance.

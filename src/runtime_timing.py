@@ -91,10 +91,16 @@ def finish(tick, outcome):
 
 
 @safe
-def weather_selected(path, times):
+def observation_bounds(times):
     values = [utc(t.to_pydatetime()).isoformat() for t in times if not __import__('pandas').isna(t)]
-    _weather.set(dict(path=str(Path(path).resolve()), earliest=min(values) if values else None,
-                      latest=max(values) if values else None, rows=len(values)))
+    return dict(earliest=min(values) if values else None,
+                latest=max(values) if values else None, rows=len(values)) if values else None
+
+
+@safe
+def weather_selected(path, times):
+    bounds = observation_bounds(times)
+    _weather.set(dict(path=str(Path(path).resolve()), **bounds) if bounds else None)
 
 
 @safe
@@ -115,6 +121,7 @@ def frame_selected(kind, metadata=None, tick=None):
           sources={k:dict(sha256=v.get('sha256'),name=Path(v['path']).name) for k,v in source.items()},
           decoder=meta.get('decoder_version'),cleaning=meta.get('radar_cleaning_version'),
           cache_version=meta.get('cache_version'),array_sha256=meta.get('array_sha256'),
+          weather_bounds_origin=meta.get('weather_bounds_origin'),
           weather=meta.get('weather_observation_bounds'), provenance_known=bool(source))
 
 

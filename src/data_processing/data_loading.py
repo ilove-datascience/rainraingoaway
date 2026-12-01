@@ -1,5 +1,6 @@
 SEED = 67
 import json
+import io
 import os
 import threading
 import torch 
@@ -255,19 +256,54 @@ def _find_env_csv(tick, folder_path_env, tolerance_minutes=ENV_TICK_TOLERANCE_MI
     return next((str(p) for p in causal_weather_paths(tick, folder_path_env, tolerance_minutes) if p.is_file()), None)
 
 
-def build_causal_env(tick, folder_path_env, height, width, tolerance_minutes=ENV_TICK_TOLERANCE_MINUTES):
+def build_causal_env(tick, folder_path_env, height, width, tolerance_minutes=ENV_TICK_TOLERANCE_MINUTES,
+                     provenance=None):
     """Find complete observations no later than the radar frame timestamp."""
     cutoff = datetime.strptime(str(tick), "%Y%m%d%H%M")
+    if provenance is not None:
+        provenance.clear()
     for path in causal_weather_paths(tick, folder_path_env, tolerance_minutes):
         if not path.is_file():
             continue
         try:
-            env = build_env_data(path, verbose=False, height=height, width=width, as_of=cutoff)
+            if provenance is None:
+                env = build_env_data(path, verbose=False, height=height, width=width, as_of=cutoff)
+            else:
+                from data_processing.causal_cache import snapshot
+                data, source = snapshot(path)
+                details = {}
+                env = build_env_data(path, verbose=False, height=height, width=width,
+                                     as_of=cutoff, source_bytes=data, provenance=details)
         except (ValueError, OSError):
             continue
         if env is not None:
+            if provenance is not None:
+                provenance.update(sources={'weather': source}, **details)
             return path, env
     return None, None
+
+
+def build_inline_frame(tick, radar_path, folder_path_env):
+    """Use the existing inline decoder/selection with identities of consumed bytes."""
+    from data_processing.causal_cache import snapshot
+    from runtime_timing import frame_selected
+    import hashlib
+    radar_bytes, radar_source = snapshot(radar_path)
+    points = png_to_xy_intensity(io.BytesIO(radar_bytes), include_zero=True)
+    radar = remove_small_echoes(np.asarray(points_to_intensity_grid(points), dtype=np.float32) / 100.0)
+    meta = {}
+    _, env = build_causal_env(tick, folder_path_env, radar.shape[0], radar.shape[1], provenance=meta)
+    if env is None:
+        raise ValueError(f'Missing/incomplete env data for tick {tick}')
+    combined = np.concatenate([radar[None], env], axis=0).astype(np.float32)
+    meta['sources']['radar'] = radar_source
+    buffer = io.BytesIO()
+    np.save(buffer, combined, allow_pickle=False)
+    meta.update(decoder_version=LEGACY, radar_cleaning_version=RADAR_CLEANING_VERSION,
+                array_sha256=hashlib.sha256(buffer.getvalue()).hexdigest(),
+                weather_bounds_origin='captured_source')
+    frame_selected('inline', meta, tick=str(tick))
+    return combined
 
 
 def build_and_cache_frame(tick, img_name="70km", folder_path_radar=None,
@@ -360,10 +396,10 @@ def load_data_multimodal(folder_path_radar, folder_path_env, total=None, verbose
 
     return data
 
-def build_env_data(env_path, verbose=True, height=120, width=217, as_of=None):
+def _select_env_rows(env_df, as_of):
+    """One selection rule for interpolation and matching-source age recovery."""
     data_cols = ["humidity", "temperature", "wind_dir", "wind_speed"]
     loc_cols = ["longitude", "latitude"]
-    env_df = pd.read_csv(env_path)
     if as_of is not None:
         if 'timestamp' not in env_df:
             raise ValueError('Timestamped observations required for causal weather inputs')
@@ -375,9 +411,7 @@ def build_env_data(env_path, verbose=True, height=120, width=217, as_of=None):
 
     missing_cols = [column for column in required_cols if column not in env_df.columns]
     if missing_cols:
-        if verbose:
-            print(f"Skipping {env_path}: missing columns {missing_cols}")
-        return None
+        return None, None
 
     env_df = env_df.drop(columns=[column for column in ["timestamp", "station_name"] if column in env_df.columns])
     env_df = env_df.dropna(subset=required_cols)
@@ -385,14 +419,28 @@ def build_env_data(env_path, verbose=True, height=120, width=217, as_of=None):
     env_df = env_df[np.isfinite(env_df[required_cols].to_numpy(dtype=float)).all(axis=1)]
 
     if env_df.empty:
+        return None, None
+    return env_df, observation_time.loc[env_df.index] if as_of is not None else None
+
+
+def build_env_data(env_path, verbose=True, height=120, width=217, as_of=None,
+                   source_bytes=None, provenance=None):
+    if provenance is not None:
+        provenance.clear()
+    data = pd.read_csv(env_path if source_bytes is None else io.BytesIO(source_bytes))
+    env_df, times = _select_env_rows(data, as_of)
+    if env_df is None:
         if verbose:
-            print(f"Sk  ipping {env_path}: no complete env rows after dropping missing values")
+            print(f"Skipping {env_path}: no complete finite causal weather rows")
         return None
 
     if as_of is not None:
-        from runtime_timing import weather_selected
-        weather_selected(env_path, observation_time.loc[env_df.index])
+        from runtime_timing import weather_selected, observation_bounds
+        weather_selected(env_path, times)
+        if provenance is not None:
+            provenance['weather_observation_bounds'] = observation_bounds(times)
 
+    loc_cols = ["longitude", "latitude"]
     station_coords = []
     station_values = {
         "temperature": [],
