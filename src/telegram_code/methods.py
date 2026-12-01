@@ -129,6 +129,8 @@ def build_multimodal_input(prev_ticks, folder_path, norm_stats=None):
 				raise ValueError(f"Missing/incomplete env data for tick {tick}")
 
 			combined = np.concatenate([radar_grid[np.newaxis, :, :], env_stack], axis=0)
+			from runtime_timing import frame_selected
+			frame_selected('inline', tick=str(tick))
 
 		frames.append(combined.astype(np.float32))
 
@@ -249,8 +251,10 @@ _model_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="radar-mo
 
 
 async def run_model(model, folder_path, norm_stats=None, tick=None):
+    from contextvars import copy_context
+    work = partial(_run_model_sync, model, folder_path, norm_stats, tick)
     return await asyncio.get_running_loop().run_in_executor(
-        _model_executor, partial(_run_model_sync, model, folder_path, norm_stats, tick)
+        _model_executor, copy_context().run, work
     )
 
 
@@ -264,6 +268,8 @@ def _run_model_sync(model, folder_path, norm_stats=None, tick=None):
 
     from time import perf_counter
     from runtime_timing import record_forecast
+    from runtime_timing import worker_started
+    worker_started(model)
     started = perf_counter()
     try:
         if tick is None:
@@ -691,41 +697,53 @@ async def process_new_timestamp(
 
 
 async def check_model_queue(context, model, folder_path, norm_stats, model_ready_queue):
+    import runtime_timing as timing
     pending = context.application.bot_data.setdefault("pending_model_ticks", set())
     while True:
         try:
-            pending.add(int(model_ready_queue.get_nowait()))
+            tick = int(model_ready_queue.get_nowait())
+            if tick not in pending:
+                timing.event('queue_visible', tick=tick)
+            pending.add(tick)
         except queue.Empty:
             break
     for tick in sorted(pending.copy(), reverse=True):
-        observed = datetime.strptime(str(tick), "%Y%m%d%H%M")
-        deadline = observed + timedelta(minutes=5)
-        if sg_now() >= deadline:
+        with timing.attempt(tick):
+            observed = datetime.strptime(str(tick), "%Y%m%d%H%M")
+            deadline = observed + timedelta(minutes=5)
+            if sg_now() >= deadline:
+                pending.discard(tick)
+                timing.finish(tick, 'expired_before')
+                print(f"Expired model tick {tick}: forecast window has ended")
+                continue
+            if observed > sg_now():
+                timing.finish(tick, 'future')
+                continue
+            current = context.application.bot_data.get("latest_prediction")
+            if current is not None and observed <= current["observed_at"]:
+                pending.discard(tick)
+                timing.finish(tick, 'superseded')
+                continue
+            required = [observed - timedelta(minutes=5 * i) for i in range(SEQUENCE_LENGTH)]
+            if not all((Path(folder_path) / f"{dt:%Y%m%d%H%M}.png").is_file() for dt in required):
+                timing.finish(tick, 'waiting_history')
+                continue  # Wait for recent gaps to be repaired, only until the deadline.
+            result = await run_model(model, folder_path, norm_stats, tick=tick)
+            if sg_now() >= deadline:
+                pending.discard(tick)
+                timing.finish(tick, 'expired_after')
+                print(f"Expired model tick {tick} during inference; not sending alerts")
+                continue
+            if result is None:
+                timing.finish(tick, 'failed')
+                print(f"Model run failed for {tick}; retained for retry")
+                continue
             pending.discard(tick)
-            print(f"Expired model tick {tick}: forecast window has ended")
-            continue
-        if observed > sg_now():
-            continue
-        current = context.application.bot_data.get("latest_prediction")
-        if current is not None and observed <= current["observed_at"]:
-            pending.discard(tick)
-            continue
-        required = [observed - timedelta(minutes=5 * i) for i in range(SEQUENCE_LENGTH)]
-        if not all((Path(folder_path) / f"{dt:%Y%m%d%H%M}.png").is_file() for dt in required):
-            continue  # Wait for recent gaps to be repaired, only until the deadline.
-        result = await run_model(model, folder_path, norm_stats, tick=tick)
-        if sg_now() >= deadline:
-            pending.discard(tick)
-            print(f"Expired model tick {tick} during inference; not sending alerts")
-            continue
-        if result is None:
-            print(f"Model run failed for {tick}; retained for retry")
-            continue
-        pending.discard(tick)
-        current = context.application.bot_data.get("latest_prediction")
-        if current is None or result["observed_at"] > current["observed_at"]:
-            context.application.bot_data["latest_prediction"] = result
-        await send_auto_update(context, result)
+            current = context.application.bot_data.get("latest_prediction")
+            if current is None or result["observed_at"] > current["observed_at"]:
+                context.application.bot_data["latest_prediction"] = result
+            await send_auto_update(context, result)
+            timing.finish(tick, 'usable')
     # Retry durable notifications even when there are no newly arrived radar frames.
     await deliver_notifications(context)
 

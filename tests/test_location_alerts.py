@@ -34,6 +34,10 @@ class Cursor:
     def rowcount(self):
         return self.cursor.rowcount
 
+    @property
+    def lastrowid(self):
+        return self.cursor.lastrowid
+
     def close(self):
         self.cursor.close()
 
@@ -153,3 +157,35 @@ def test_disabled_location_cannot_enqueue_and_old_snapshot_is_rejected(db):
 def test_stale_removal_confirmation_does_not_remove_replacement(db):
     assert not group_locations.remove_named_location(42, 'Office', expected_location_id=99)
     assert len(group_locations.list_locations(42)) == 2
+
+
+def test_timing_enqueue_uses_committed_id_and_claim_cancellation_is_visible(db,caplog):
+    import json,logging
+    import runtime_timing as timing
+    from telegram_code.rain_state import START
+    row=next(r for r in rain_state_db.get_rain_locations() if r['userid']==42 and r['location_id']==7)
+    now=datetime(2026,11,25,12)
+    result=dict(state='predicted',rain_observed_at=now,rain_forecast_at=now+timedelta(minutes=5),
+                radar_raining=False,rain_forecast_value=.8,reason=START)
+    with caplog.at_level(logging.INFO),timing.attempt(202611251200):
+        assert rain_state_db.save_rain_state(row,result,'rain',now)
+        assert notification_delivery.claim_notification(now+timedelta(minutes=6))=={'cancelled':True}
+    records=[json.loads(r.getMessage().split('RAIN_TIMING ',1)[1]) for r in caplog.records if r.name=='rain_timing']
+    created=[r for r in records if r['event']=='outbox_enqueued'];cancelled=[r for r in records if r['event']=='claim_cancelled']
+    assert len(created)==len(cancelled)==1
+    assert created[0]['outbox_id']==cancelled[0]['outbox_id']==db.execute('SELECT id FROM rain_notifications').fetchone()[0]
+    assert created[0]['attempt_id'] is not None and cancelled[0]['cause']=='expired'
+
+
+def test_failed_commit_does_not_claim_outbox_was_created(db,monkeypatch,caplog):
+    import logging
+    row=next(r for r in rain_state_db.get_rain_locations() if r['userid']==42 and r['location_id']==7)
+    now=datetime(2026,11,25,12)
+    result=dict(state='predicted',rain_observed_at=now,rain_forecast_at=now+timedelta(minutes=5),
+                radar_raining=False,rain_forecast_value=.8,reason='expected')
+    class FailedCommit(Connection):
+        def commit(self):raise RuntimeError('synthetic commit failure')
+    monkeypatch.setattr(rain_state_db,'_get_db_connection',lambda:FailedCommit(db))
+    with caplog.at_level(logging.INFO),pytest.raises(RuntimeError,match='synthetic commit'):
+        rain_state_db.save_rain_state(row,result,'rain',now)
+    assert not any('outbox_enqueued' in r.getMessage() for r in caplog.records)

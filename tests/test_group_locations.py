@@ -240,6 +240,8 @@ class GroupDatabaseTests(unittest.TestCase):
                                 rollback=self.conn.rollback, close=lambda: None,
                                 is_connected=self.conn.is_connected)
         self.env = dict(_get_db_connection=lambda: proxy, secrets=secrets, MAX_CHAT_LOCATIONS=6, json=json)
+        import runtime_timing
+        self.env['timing'] = runtime_timing
         functions('src/telegram_code/rain_state_db.py', self.env)
         self.env['ensure_rain_state_schema']()
         self.env['ensure_rain_state_schema']()  # Re-running migration must be safe.

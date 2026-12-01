@@ -389,6 +389,10 @@ def build_env_data(env_path, verbose=True, height=120, width=217, as_of=None):
             print(f"Sk  ipping {env_path}: no complete env rows after dropping missing values")
         return None
 
+    if as_of is not None:
+        from runtime_timing import weather_selected
+        weather_selected(env_path, observation_time.loc[env_df.index])
+
     station_coords = []
     station_values = {
         "temperature": [],

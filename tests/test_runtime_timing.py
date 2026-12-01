@@ -5,8 +5,9 @@ from runtime_timing import record_forecast, record_notification
 
 
 def records(caplog):
-    return [json.loads(r.message.split('RAIN_TIMING ',1)[1])
+    rows = [json.loads(r.message.split('RAIN_TIMING ',1)[1])
             for r in caplog.records if r.name == 'rain_timing']
+    return [r for r in rows if r['event'] in ('forecast_ready','notification_outcome')]
 
 
 def test_forecast_timing_keeps_negative_lead_and_converts_singapore_time(caplog):

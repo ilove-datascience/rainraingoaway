@@ -10,6 +10,7 @@ from telegram_code.rain_state import ENDED, OBSERVED, CANCELLED, ENDING
 from telegram_code.notification_text import compose_notice
 from telegram_code.feedback_context import notification_feedback, with_feedback_prompt
 from runtime_timing import record_notification
+import runtime_timing as timing
 
 
 def settings_lock(context):
@@ -37,6 +38,7 @@ def claim_notifications(now, limit=100):
             cur.execute('SELECT location_id,rain_settings_version FROM user_location WHERE userid=%s', (first['userid'],))
             photo_scope = sorted([row['location_id'], row['rain_settings_version']] for row in cur.fetchall())
             items = []
+            timing_cancellations = []
             for item in candidates:
                 cur.execute('''SELECT u.mode,l.rain_settings_version,l.label,l.alerts_enabled FROM users u
                     JOIN user_location l ON l.userid=u.userid WHERE u.userid=%s AND l.location_id=%s''',
@@ -51,6 +53,9 @@ def claim_notifications(now, limit=100):
                 expired = not item['observed_at'] <= now < deadline
                 eligible = user and user['mode'] == 'automatic' and user['alerts_enabled'] and user['rain_settings_version'] == item['settings_version']
                 status = 'sending' if eligible and not expired and not superseded and item['reason'] != ENDING else 'cancelled'
+                if status == 'cancelled':
+                    timing_cancellations.append((item, 'settings' if not eligible else
+                        'superseded' if superseded else 'expired' if expired else 'ending'))
                 cur.execute('UPDATE rain_notifications SET status=%s WHERE id=%s', (status, item['id']))
                 if expired and eligible and not superseded:
                     release_episode(cur, item)
@@ -66,6 +71,10 @@ def claim_notifications(now, limit=100):
                             item['photo'] = None  # Saved markers changed while this event waited.
                     items.append(item)
             conn.commit()
+            for cancelled, cause in timing_cancellations:
+                timing.outbox_event('claim_cancelled', cancelled, cause=cause)
+            for claimed in items:
+                timing.outbox_event('outbox_claimed', claimed)
             return items or [{'cancelled': True}]
         finally:
             cur.close()
@@ -125,13 +134,17 @@ def recover_abandoned_notifications(now, protected_ids=()):
             cur.execute("""SELECT * FROM rain_notifications
                 WHERE status IN ('sending','uncertain','failed') AND available_at<%s
                 ORDER BY id FOR UPDATE""", (now - timedelta(minutes=15),))
+            timing_abandoned = []
             for item in cur.fetchall():
                 if item['id'] in protected_ids:
                     continue  # Receipt is known; retry acknowledgement only.
                 cur.execute("UPDATE rain_notifications SET status='abandoned' WHERE id=%s", (item['id'],))
                 release_episode(cur, item)
+                timing_abandoned.append(item)
                 print(f"Notification {item['id']} abandoned after uncertain delivery; original will not be resent")
             conn.commit()
+            for abandoned in timing_abandoned:
+                timing.outbox_event('outbox_abandoned', abandoned)
         finally:
             cur.close()
     finally:
@@ -181,6 +194,8 @@ async def _deliver_notifications(context, reply_markup=None):
             photo_bytes = item.get('photo')
             same_photo = photo_bytes and all(other.get('photo') == photo_bytes for other in items)
             use_photo = same_photo and len(message.encode('utf-16-le')) // 2 <= 1024
+            batch_id = timing.new_id('send')
+            outcome_reason = None
             try:
                 # Optional storage may have taken long enough for a forecast to
                 # expire. Requeue the batch so normal claiming cancels expired
@@ -190,7 +205,10 @@ async def _deliver_notifications(context, reply_markup=None):
                     event['observed_at'] + timedelta(minutes=10)
                     if event['reason'] in (ENDED, OBSERVED, CANCELLED) else event['forecast_at'])
                     for event in items)
+                timing.event('send_started', batch_id=batch_id, outbox_ids=[event['id'] for event in items],
+                             api_called=not expired, kind='photo' if use_photo else 'text')
                 if expired:
+                    outcome_reason = 'expired_before_send'
                     outcome = ('pending', send_at, None, 0)
                 elif use_photo:
                     with BytesIO(photo_bytes) as photo:
@@ -202,17 +220,21 @@ async def _deliver_notifications(context, reply_markup=None):
                     sent = await context.bot.send_message(chat_id=item['userid'], text=message, reply_markup=markup)
                     outcome = ('sent', sg_now(), sent.message_id, 0)
             except RetryAfter as exc:
+                outcome_reason = 'rate_limit'
                 delay = exc.retry_after.total_seconds() if hasattr(exc.retry_after, 'total_seconds') else float(exc.retry_after)
                 outcome = ('pending', now, None, max(1, delay))
             except (Forbidden, BadRequest):
+                outcome_reason = 'rejected'
                 outcome = ('failed', now, None, 0)
             except Exception as exc:
+                outcome_reason = 'unknown_api_result'
                 print(f"Notification batch {item['id']} delivery uncertain; not resending: {type(exc).__name__}")
                 outcome = ('uncertain', now, None, 0)
             # Protect every constituent event before any DB acknowledgement can fail.
             for event in items:
                 receipts[event['id']] = (event, *outcome)
-            record_notification(items, outcome[0], recorded_at=outcome[1] if outcome[0] == 'sent' else sg_now())
+            record_notification(items, outcome[0], recorded_at=outcome[1] if outcome[0] == 'sent' else sg_now(),
+                                batch_id=batch_id, outcome_reason=outcome_reason)
             for event in items:
                 try:
                     await asyncio.to_thread(finish_notification, *receipts[event['id']])

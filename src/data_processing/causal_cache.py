@@ -41,6 +41,8 @@ def read(cache, metadata, radar, weather, decoder, cleaning):
         # A scraper can replace a source while the cached array is being read.
         if meta['sources'] != sources(radar, weather):
             return None
+        from runtime_timing import frame_selected
+        frame_selected('cache', meta, tick=Path(radar).stem)
         return array
     except (OSError, ValueError, KeyError, TypeError, EOFError):
         return None
@@ -57,6 +59,8 @@ def write(cache, metadata, radar, weather, array, decoder, cleaning, expected=No
     meta = dict(cache_version=VERSION, decoder_version=decoder, radar_cleaning_version=cleaning,
                 sources=current, array_sha256=hashlib.sha256(data).hexdigest(),
                 shape=list(array.shape), dtype=str(array.dtype))
+    from runtime_timing import weather_metadata, frame_selected
+    meta['weather_observation_bounds'] = weather_metadata(weather)
     cache, metadata = Path(cache), Path(metadata)
     cache.parent.mkdir(parents=True, exist_ok=True)
     token = uuid.uuid4().hex
@@ -68,6 +72,7 @@ def write(cache, metadata, radar, weather, array, decoder, cleaning, expected=No
         # Each replacement is atomic; the checksum detects an interleaved pair.
         os.replace(first, cache)
         os.replace(second, metadata)
+        frame_selected('rebuild', meta, tick=Path(radar).stem)
     finally:
         first.unlink(missing_ok=True)
         second.unlink(missing_ok=True)

@@ -1,5 +1,6 @@
 """Additive schema migration and guarded location-state persistence."""
 from telegram_code.database import _get_db_connection
+import runtime_timing as timing
 
 
 def ensure_rain_state_schema():
@@ -96,15 +97,23 @@ def save_rain_state(row, result, message=None, now=None, photo=None):
                  result['radar_raining'], result['rain_forecast_value'], result.get('rain_dry_since'),
                  result.get('rain_episode_wet', result['radar_raining']), row['userid'], row.get('location_id', 0), row['latitude'], row['longitude'], row['rain_settings_version'], result['rain_observed_at'], result['rain_observed_at'], result['rain_forecast_value']))
             changed = cur.rowcount > 0
+            timing_inserted = None
             if changed and message and user[0] == 'automatic' and row['alerts_enabled']:
                 cur.execute('''INSERT INTO rain_notifications
                     (userid,location_id,settings_version,observed_at,forecast_at,reason,message,available_at,photo)
                     VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s)''',
                     (row['userid'], row.get('location_id', 0), row['rain_settings_version'], result['rain_observed_at'],
                      result['rain_forecast_at'], result['reason'], message, now, photo))
+                timing_inserted = dict(id=getattr(cur, 'lastrowid', None),reason=result['reason'],
+                    observed_at=result['rain_observed_at'],forecast_at=result['rain_forecast_at'])
                 cur.execute('UPDATE user_location SET rain_episode_reason=%s WHERE userid=%s AND location_id=%s',
                             (result['reason'], row['userid'], row.get('location_id', 0)))
             conn.commit()
+            if timing_inserted is not None:
+                timing.outbox_event('outbox_enqueued', timing_inserted)
+            else:
+                timing.event('notification_suppressed', cause='state_unchanged' if not changed else
+                             'no_notice' if not message else 'settings')
             return changed
         finally:
             cur.close()

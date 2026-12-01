@@ -70,7 +70,10 @@ def load_model():
         model_path = checkpoints[-1]
     validate_contract(model_path, normalization=BASE_DIR / "models" / "normalization_stats.json")
     print(f"Loading model checkpoint: {model_path}")
+    from runtime_timing import checkpoint_snapshot, checkpoint_loaded
+    timing_checkpoint = checkpoint_snapshot(model_path)
     model.load_state_dict(torch.load(model_path, map_location=device))
+    checkpoint_loaded(model, model_path, timing_checkpoint)
     model.eval()
     return model 
 
