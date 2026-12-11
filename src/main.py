@@ -86,27 +86,15 @@ def load_missing_png():
 
 
 def ensure_normalization_stats():
-    """Load saved normalization stats, computing and saving them once if missing."""
+    """Load the pinned normalization stats; never synthesize replacement stats."""
     stats_path = BASE_DIR / "models" / "normalization_stats.json"
     if stats_path.exists():
         print(f"Loaded normalization stats: {stats_path}")
         return json.loads(stats_path.read_text(encoding="utf-8"))
-
-    print("No saved normalization stats found; computing from training split (one-off)...")
-    dataset = radar_dataset_multimodal(
-        str(BASE_DIR / "data" / "70km" / "png"),
-        str(BASE_DIR / "data" / "environment"),
-        list_length=3,
-        total=None,
-        num_workers=8,
-        use_land_use=False,
+    raise FileNotFoundError(
+        f"Required normalization statistics are missing: {stats_path}. "
+        "Refusing to regenerate them from possibly incomplete storage."
     )
-    split_idx = int(0.8 * len(dataset))
-    dataset.fit_normalization(list(range(0, split_idx)))
-    stats = dataset.get_normalization_stats()
-    stats_path.write_text(json.dumps(stats, indent=2), encoding="utf-8")
-    print(f"Saved normalization stats -> {stats_path}")
-    return stats
 
 
 def main() -> None:
