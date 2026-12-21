@@ -19,6 +19,8 @@ services:
       - type: bind
         source: ./data
         target: /app/data
+        bind:
+          create_host_path: false
       - type: bind
         source: ./models
         target: /app/models
@@ -28,6 +30,8 @@ services:
       - type: bind
         source: ./logs
         target: /app/logs
+        bind:
+          create_host_path: false
     logging:
       driver: json-file
       options:
