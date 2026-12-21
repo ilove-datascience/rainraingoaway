@@ -11,6 +11,8 @@ from telegram_code.weather_schedule import (
     weather_alerts_command, weather_alerts_callback, schedule_weather,
 )
 from telegram_code.feedback import handle_feedback
+from telegram_code.alert_wakeups import AlertWakeups
+from telegram_code.notification_delivery import deliver_notifications
 from telegram_code.request_budget import bounded_weather_reply
 
 try:
@@ -40,8 +42,13 @@ def run_bot(model, folder_path, model_ready_queue, norm_stats=None) -> None:
     logging.getLogger("httpx").setLevel(logging.WARNING)
     logging.getLogger("httpcore").setLevel(logging.WARNING)
 
+    wakeups = AlertWakeups(model_ready_queue, partial(
+        check_model_queue, model=model, folder_path=folder_path, norm_stats=norm_stats,
+        model_ready_queue=model_ready_queue), deliver_notifications)
     app = (
         Application.builder()
+        .post_init(wakeups.start)
+        .post_shutdown(wakeups.stop)
         .bot(CuteBot(token=token, request=HTTPXRequest(
             connect_timeout=30, read_timeout=30, write_timeout=30, pool_timeout=30,
         )))
@@ -64,17 +71,8 @@ def run_bot(model, folder_path, model_ready_queue, norm_stats=None) -> None:
         interval=30, first=5, name="radar-observation-alerts",
     )
 
-    app.job_queue.run_repeating(
-        partial(
-            check_model_queue,
-            model=model,
-            folder_path=folder_path,
-            norm_stats=norm_stats,
-            model_ready_queue=model_ready_queue,
-        ),
-        interval=30,
-        first=0,
-    )
+    app.bot_data['wake_rain_outbox'] = wakeups.after_commit
+    app.job_queue.run_repeating(wakeups.poll, interval=30, first=0, name='model-fallback')
     app.add_handler(CommandHandler("start", start))
     app.add_handler(
         CommandHandler(

@@ -14,7 +14,7 @@ from models.multi_modal_convlstm import ConvLSTM_MM
 from data_processing.model_contract import validate_contract
 from scraping.gov_api import main as run_weather_scraper_forever
 from scraping.rainfall import main as run_rainfall_scraper_forever
-from scraping.frame_cache import run_frame_cache_worker
+from scraping.frame_cache import ModelReadyQueue, run_frame_cache_worker
 from scraping.rain_areas import (
     SG_OFFSET_HOURS,
     check_history,
@@ -114,7 +114,7 @@ def main() -> None:
         offset_hours=SG_OFFSET_HOURS
     )
 
-    model_ready_queue = queue.Queue()
+    model_ready_queue = ModelReadyQueue()
     file_ready_queue = queue.Queue()
     threading.Thread(
         target=run_frame_cache_worker,

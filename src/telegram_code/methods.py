@@ -814,15 +814,21 @@ async def _send_auto_update(context, latest_prediction):
             print(f"Rain-map rendering failed for {row['userid']}: {type(exc).__name__}")
     # Start the shared collection window after rendering, which can be slow.
     available_at = sg_now() + timedelta(seconds=15)
+    queued_notice = False
     for row, result, message in updates:
         if message and photos.get(row['userid']) is None:
             continue  # Keep this observation retryable rather than losing its alert.
         try:
-            await asyncio.to_thread(save_rain_state, row, result, message, available_at,
-                                    photos.get(row['userid']) if message else None)
+            changed = await asyncio.to_thread(save_rain_state, row, result, message, available_at,
+                                              photos.get(row['userid']) if message else None)
+            if changed and message:
+                queued_notice = True
         except Exception as exc:
             failed = True
             print(f"Rain-state save failed for {row['userid']}: {type(exc).__name__}")
+    wake = context.application.bot_data.get('wake_rain_outbox')
+    if queued_notice and wake:
+        wake((available_at - sg_now()).total_seconds())
     if failed:
         raise RuntimeError("Some location states failed; keeping timestamp for retry")
     return True

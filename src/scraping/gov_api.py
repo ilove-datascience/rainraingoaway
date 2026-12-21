@@ -136,6 +136,14 @@ def fetch_once(query_date: Optional[Union[str, datetime]] = None) -> pd.DataFram
                         match["wind_speed"] = reading["value"]
                         match["wind_speed_offset_seconds"] = (timestamp - match["timestamp"]).total_seconds()
 
+    if rows and not any(row.get('temperature') is not None for row in rows):
+        # Separate an absent feed from timestamp skew without logging station data.
+        humidity_times = {r['timestamp'] for r in data_list[0]['readings']}
+        temperature_times = {r['timestamp'] for r in data_list[1]['readings']}
+        print(f"Weather temperature unmatched for {query_date}: "
+              f"humidity batches={len(humidity_times)}, temperature batches={len(temperature_times)}, "
+              f"latest humidity={max(humidity_times, default=None)}, "
+              f"latest temperature={max(temperature_times, default=None)}")
     return pd.DataFrame(rows)
 
 
@@ -196,16 +204,33 @@ def save_to_csv(data_df: pd.DataFrame, timestamp: Optional[str] = None) -> Path:
 WEATHER_RETRY_MAX_AGE = timedelta(hours=1)
 
 
-def collect_pending_weather(pending, file_ready_queue=None, now=None):
+def usable_weather(frame, tick):
+    """Use the live frame builder's finite-row and observation-time checks."""
+    from data_processing.data_loading import _select_env_rows
+    try:
+        rows, _ = _select_env_rows(frame, tick)
+    except (KeyError, ValueError, TypeError):
+        return False
+    return rows is not None
+
+
+def collect_pending_weather(pending, file_ready_queue=None, now=None, retries=None):
     """Prioritise the newest tick, then repair one older gap per pass."""
     current = now or datetime.now(SINGAPORE_TZ)
     expired = {tick for tick in pending if current - tick >= WEATHER_RETRY_MAX_AGE}
     for tick in sorted(expired):
         print(f"weather retry expired for {tick:%Y%m%d%H%M}; use the backlog tool for older gaps")
     pending.difference_update(expired)
+    if retries is None:
+        retries = {}
+    for tick in list(retries):
+        if tick not in pending:
+            del retries[tick]
     if not pending:
         return
-    ordered = sorted(pending)
+    ordered = sorted(t for t in pending if t not in retries or retries[t][0] <= current)
+    if not ordered:
+        return
     selected = [ordered[-1]]
     if len(ordered) > 1:
         selected.append(ordered[0])
@@ -218,14 +243,28 @@ def collect_pending_weather(pending, file_ready_queue=None, now=None):
             continue
         key = tick.strftime("%Y%m%d%H%M")
         path = OUTPUT_DIR / f"weather_{key}.csv"
-        if path.is_file() and path.stat().st_size > 0:
-            pending.discard(tick)
-            continue
         try:
+            if path.is_file() and path.stat().st_size > 0:
+                try:
+                    existing = pd.read_csv(path)
+                except (pd.errors.EmptyDataError, pd.errors.ParserError):
+                    existing = pd.DataFrame()
+                if usable_weather(existing, tick):
+                    pending.discard(tick)
+                    continue
             # Retry the original timestamp, never relabel current observations.
             data_df = fetch_once(tick)
             if data_df.empty:
                 raise ValueError("API returned no weather rows")
+            if not usable_weather(data_df, tick):
+                count = retries.get(tick, (None, 0))[1] + 1
+                if count >= 4:
+                    pending.discard(tick)
+                    print(f"No complete causal weather rows for {key} after {count} attempts")
+                else:
+                    retries[tick] = (current + timedelta(seconds=60 * count), count)
+                    print(f"Incomplete weather for {key}; retry {count} scheduled")
+                continue
             output_path = save_to_csv(data_df, timestamp=key)
         except Exception as exc:
             print(f"weather fetch failed for {key}; retained for retry: {exc}")
@@ -242,6 +281,7 @@ def main(file_ready_queue=None) -> None:
     # Recover recent gaps after a restart; the backlog tool handles older history.
     next_tick = current - timedelta(hours=1)
     pending = set()
+    retries = {}
     while True:
         now = datetime.now(SINGAPORE_TZ)
         current = now.replace(minute=now.minute - now.minute % 5, second=0, microsecond=0)
@@ -249,9 +289,11 @@ def main(file_ready_queue=None) -> None:
         while next_tick <= current:
             pending.add(next_tick)
             next_tick += timedelta(minutes=5)
-        collect_pending_weather(pending, file_ready_queue)
+        collect_pending_weather(pending, file_ready_queue, retries=retries)
         time.sleep(15)
 
 
 if __name__ == "__main__":
+    import sys
+    sys.path.insert(0, str(PROJECT_ROOT / "src"))
     main()

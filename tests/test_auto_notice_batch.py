@@ -68,6 +68,16 @@ class AutoNoticeBatchTests(unittest.IsolatedAsyncioTestCase):
     async def produce(self):
         return await self.env['send_auto_update'](self.context, self.prediction)
 
+    async def test_one_wakeup_per_committed_batch(self):
+        wake = Mock()
+        self.context.application.bot_data['wake_rain_outbox'] = wake
+        await self.produce()
+        wake.assert_called_once_with(15.0)
+        wake.reset_mock()
+        self.save.return_value = False
+        await self.produce()
+        wake.assert_not_called()
+
     async def test_only_selected_locations_produce_automatic_notices(self):
         self.rows[0]['alerts_enabled'] = False
         self.assertTrue(await self.produce())

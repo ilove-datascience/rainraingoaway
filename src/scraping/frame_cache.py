@@ -1,5 +1,21 @@
 """Build frames on file-arrival events, independently of network polling."""
 from datetime import datetime, timedelta
+from queue import Queue
+
+
+class ModelReadyQueue(Queue):
+    """Keep queued work durable across startup and missed wakeups in this process."""
+    wake = None
+
+    def put(self, item, block=True, timeout=None):
+        super().put(item, block, timeout)
+        wake = self.wake
+        if wake is not None:
+            try:
+                wake()
+            except RuntimeError:
+                # The event loop may already be closed during shutdown.
+                pass
 
 
 def run_frame_cache_worker(file_ready_queue, model_ready_queue=None, build_frame=None):

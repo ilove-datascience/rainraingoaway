@@ -369,8 +369,14 @@ class BotWiringTests(unittest.TestCase):
         run = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == 'run_bot')
         app = Mock()
         application = Mock()
-        application.builder.return_value.bot.return_value.build.return_value = app
+        from telegram_code.alert_wakeups import AlertWakeups
+        builder = application.builder.return_value
+        builder.post_init.return_value = builder
+        builder.post_shutdown.return_value = builder
+        builder.bot.return_value.build.return_value = app
+        app.bot_data = {}
         env = dict(logging=logging, partial=partial, Application=application,
+                   AlertWakeups=AlertWakeups, deliver_notifications=Mock(),
                    bounded_weather_reply=lambda callback: callback,
                    CommandHandler=CommandHandler, CallbackQueryHandler=CallbackQueryHandler,
                    MessageHandler=MessageHandler, filters=filters,
@@ -385,6 +391,11 @@ class BotWiringTests(unittest.TestCase):
             env[name] = Mock()
         exec(compile(ast.Module(body=[run], type_ignores=[]), str(path), 'exec'), env)
         env['run_bot'](None, '.', None)
+        wakeups = builder.post_init.call_args.args[0].__self__
+        builder.post_shutdown.assert_called_once_with(wakeups.stop)
+        self.assertEqual(app.bot_data['wake_rain_outbox'], wakeups.after_commit)
+        app.job_queue.run_repeating.assert_any_call(
+            wakeups.poll, interval=30, first=0, name='model-fallback')
         handlers = [call.args[0] for call in app.add_handler.call_args_list]
         self.assertTrue(any(isinstance(h, CommandHandler) and 'weatheralerts' in h.commands
                             and h.callback is module.weather_alerts_command for h in handlers))
