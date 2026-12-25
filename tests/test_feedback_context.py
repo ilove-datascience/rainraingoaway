@@ -145,7 +145,7 @@ class FeedbackContextTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_stale_radar_cannot_create_buttons_or_write_store(self):
         stale = context._grid_snapshots([self.row], 'radar', self.observed, self.observed, radar=self.radar)
-        now = (self.observed + timedelta(minutes=30)).replace(tzinfo=feedback.SGT).astimezone(timezone.utc)
+        now = (self.observed + timedelta(minutes=5)).replace(tzinfo=feedback.SGT).astimezone(timezone.utc)
         with patch.object(context, 'prepare_feedback', feedback.prepare_feedback), \
              patch.object(context, '_radar_snapshots', return_value=stale), \
              patch.object(feedback, '_utc_now', return_value=now), \

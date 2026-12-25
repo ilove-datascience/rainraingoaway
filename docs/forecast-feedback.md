@@ -6,7 +6,7 @@ report concerns a forecast or an actual radar observation. Report only condition
 you personally observed at that location and time.
 
 - Forecast reports open at the forecast's target time, not when the message arrives.
-- Reports close 30 minutes after the displayed target time. Request **My forecast**
+- Reports close 5 minutes after the displayed target time. Request **My forecast**
   or **Current radar** for a recent update when an old button has expired.
 - Tapping the other button corrects your report. Repeated taps do not create extra
   votes for that message/location. Members of a group can each give their own report;

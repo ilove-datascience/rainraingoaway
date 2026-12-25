@@ -16,9 +16,10 @@ logger = logging.getLogger(__name__)
 DB_PATH = Path(__file__).resolve().parents[2] / 'data' / 'forecast_feedback.sqlite3'
 SGT = timezone(timedelta(hours=8))
 UTC = timezone.utc
-REPORT_WINDOW = timedelta(minutes=30)
+REPORT_WINDOW_MINUTES = 5
+REPORT_WINDOW = timedelta(minutes=REPORT_WINDOW_MINUTES)
 FEEDBACK_PROMPT = ('Were you there? Tap the named location below to report rain at the shown SGT time.\n'
-                   'Reports close 30 minutes after that time.')
+                   f'Reports close {REPORT_WINDOW_MINUTES} minutes after that time.')
 CALLBACK_PATTERN = r'^rainfb:[A-Za-z0-9_-]{16}:(?:dry|wet)$'
 
 

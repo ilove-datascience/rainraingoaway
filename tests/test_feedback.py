@@ -89,7 +89,7 @@ class FeedbackTests(unittest.IsolatedAsyncioTestCase):
         reports = sorted(self.rows('feedback_reports'), key=lambda row: row['user_id'])
         self.assertEqual([(row['user_id'], row['raining']) for row in reports], [(41, 0), (42, 1)])
 
-    async def test_forecast_opens_at_target_and_closes_after_thirty_minutes(self):
+    async def test_forecast_opens_at_target_and_closes_after_five_minutes(self):
         target = self.now + timedelta(minutes=5)
         markup = await self.buttons(kind='forecast', target_at=target, forecast_value=.2)
         self.assertEqual('Main · No rain', markup.inline_keyboard[0][0].text)
@@ -97,20 +97,23 @@ class FeedbackTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(self.rows('feedback_reports'))
         self.now = target
         self.assertEqual(await self.vote(markup), 'Saved: Main — not raining. Thanks!')
-        self.now = target + timedelta(minutes=30)
+        self.assertIn('Reports close 5 minutes', feedback.FEEDBACK_PROMPT)
+        self.now = target + timedelta(minutes=4, seconds=59)
+        self.assertIn('Saved:', await self.vote(markup))
+        self.now = target + timedelta(minutes=5)
         self.assertIn('closed', await self.vote(markup, wet=True))
         self.assertEqual(self.rows('feedback_reports')[0]['raining'], 0)
 
     async def test_expired_and_future_radar_do_not_get_buttons(self):
-        self.assertIsNone(await self.buttons(observed_at=self.now - timedelta(minutes=30),
-                                             target_at=self.now - timedelta(minutes=30)))
+        self.assertIsNone(await self.buttons(observed_at=self.now - timedelta(minutes=5),
+                                             target_at=self.now - timedelta(minutes=5)))
         self.assertIsNone(await self.buttons(observed_at=self.now + timedelta(minutes=1),
                                              target_at=self.now + timedelta(minutes=1)))
         self.assertFalse(self.db.exists())
 
     async def test_existing_radar_button_expires(self):
         markup = await self.buttons()
-        self.now += timedelta(minutes=30)
+        self.now += timedelta(minutes=5)
         self.assertIn('closed', await self.vote(markup))
         self.assertFalse(self.rows('feedback_reports'))
 
