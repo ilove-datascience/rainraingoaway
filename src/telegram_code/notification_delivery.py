@@ -11,6 +11,7 @@ from telegram_code.notification_text import compose_notice
 from telegram_code.feedback_context import notification_feedback, with_feedback_prompt
 from runtime_timing import record_notification
 import runtime_timing as timing
+from bot_verification import record_delivery
 
 
 def settings_lock(context):
@@ -233,6 +234,8 @@ async def _deliver_notifications(context, reply_markup=None):
             # Protect every constituent event before any DB acknowledgement can fail.
             for event in items:
                 receipts[event['id']] = (event, *outcome)
+            if outcome[0] == 'sent':
+                record_delivery(feedback, outcome[1], len(items))
             record_notification(items, outcome[0], recorded_at=outcome[1] if outcome[0] == 'sent' else sg_now(),
                                 batch_id=batch_id, outcome_reason=outcome_reason)
             for event in items:

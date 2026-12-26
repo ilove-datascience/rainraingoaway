@@ -260,6 +260,7 @@ def _run_model_sync(model, folder_path, norm_stats=None, tick=None):
 
     from time import perf_counter
     from runtime_timing import record_forecast
+    from bot_verification import now as generated_time
     from runtime_timing import worker_started
     worker_started(model)
     started = perf_counter()
@@ -331,6 +332,7 @@ def _run_model_sync(model, folder_path, norm_stats=None, tick=None):
 
         result = {
             "prediction": pred_plot,
+            "generated_at": generated_time(),
             "next_tick": next_tick,
             "observed_at": most_recent_tick,
             # Observations must use exact source levels, not resized model inputs.
@@ -756,6 +758,7 @@ async def send_auto_update(context, latest_prediction):
 
 
 async def _send_auto_update(context, latest_prediction):
+    from bot_verification import record_point
     actual = latest_prediction.get("actual_radar")
     if actual is None:
         return False
@@ -771,6 +774,7 @@ async def _send_auto_update(context, latest_prediction):
                 continue
             observed, marker, radius = local_rain(actual, latitude, longitude)
             forecast = local_rain(grid, latitude, longitude)[0] if grid is not None else None
+            record_point(row, latest_prediction, observed, forecast, radius)
             result = next_rain_state(row, forecast, observed, latest_prediction["observed_at"], latest_prediction["next_tick"])
             if result is None:
                 continue

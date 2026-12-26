@@ -10,6 +10,7 @@ import secrets
 import sqlite3
 
 from telegram import InlineKeyboardButton, InlineKeyboardMarkup
+import bot_verification as verification
 
 
 logger = logging.getLogger(__name__)
@@ -189,9 +190,12 @@ def _record_report(token, chat_id, user_id, message_id, raining, now):
             for key in ('observed_at', 'target_at'):
                 snapshot[key] = datetime.fromisoformat(snapshot[key])
             # Validate persisted facts too, including the age of an actual-radar claim.
+            if now >= snapshot['target_at'] + REPORT_WINDOW:
+                verification.submit('attempt', verification.stamp(now), 'expired')
             _snapshot(snapshot, now)
             target = snapshot['target_at']
             if now < target:
+                verification.submit('attempt', verification.stamp(now), 'early')
                 local = target.astimezone(SGT)
                 raise FeedbackRejected(f'This forecast is for {local:%H:%M} SGT. Please report then, only if you are there.')
             connection.execute('''INSERT INTO feedback_reports
@@ -201,6 +205,7 @@ def _record_report(token, chat_id, user_id, message_id, raining, now):
                     raining=excluded.raining, message_id=excluded.message_id,
                     reported_at=excluded.reported_at''',
                 (token,user_id,int(raining),message_id,now.isoformat(),now.isoformat()))
+        verification.submit('attempt', verification.stamp(now), 'saved')
         return snapshot
     finally:
         connection.close()

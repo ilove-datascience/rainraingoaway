@@ -196,6 +196,8 @@ def save_to_csv(data_df: pd.DataFrame, timestamp: Optional[str] = None) -> Path:
     try:
         data_df.to_csv(temporary_path, index=False)
         temporary_path.replace(output_path)
+        from bot_verification import now, stamp, submit
+        submit('weather', str(timestamp), stamp(now()))
     finally:
         temporary_path.unlink(missing_ok=True)
     return output_path

@@ -98,6 +98,11 @@ def ensure_normalization_stats():
 
 
 def main() -> None:
+    try:
+        import bot_verification
+        bot_verification.start()
+    except Exception as exc:
+        print(f"Passive verification unavailable: {type(exc).__name__}")
     dt_start = datetime_now_str(
         offset_hours=SG_OFFSET_HOURS
     )
