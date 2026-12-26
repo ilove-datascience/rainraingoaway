@@ -18,7 +18,8 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
         node = next(n for n in ast.parse(source).body
                     if isinstance(n, ast.FunctionDef) and n.name == '_run_model_sync')
         raw = torch.tensor([[[[.2, .4], [.6, .8]]]])
-        model = Mock(return_value=(raw, None, None, torch.zeros_like(raw)))
+        model = Mock(return_value=(raw, raw/2, raw/2, torch.zeros_like(raw)))
+        model._rain_timing_checkpoint = {'name':'test.pkl','sha256':'test'}
         model.parameters.return_value = iter([torch.zeros(1)])
         observed = np.array([[0., .03], [.07, .1]])
         decode = Mock(return_value=observed)
@@ -31,6 +32,10 @@ class WorkerTests(unittest.IsolatedAsyncioTestCase):
         exec(compile(ast.Module(body=[node], type_ignores=[]), 'worker', 'exec'), env)
         result = env['_run_model_sync'](model, 'radar', tick=202610240130)
         self.assertIsNotNone(result)
+        np.testing.assert_array_equal(result['before_clamp'],raw.numpy()[0,0])
+        np.testing.assert_array_equal(result['rain_logits'],np.zeros((2,2)))
+        np.testing.assert_array_equal(result['model_last_radar']+result['model_delta'],raw.numpy()[0,0])
+        self.assertEqual(result['checkpoint']['sha256'],'test')
         np.testing.assert_array_equal(result['actual_radar'], np.flipud(observed))
         np.testing.assert_allclose(result['prediction'], [[.6, .8], [.2, 0]])
         decode.assert_called_once_with(Path('radar/202610240130.png'), 'source')

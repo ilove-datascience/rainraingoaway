@@ -259,7 +259,7 @@ def _run_model_sync(model, folder_path, norm_stats=None, tick=None):
     """
 
     from time import perf_counter
-    from runtime_timing import record_forecast
+    from runtime_timing import record_forecast, capture_frames
     from bot_verification import now as generated_time
     from runtime_timing import worker_started
     worker_started(model)
@@ -280,11 +280,12 @@ def _run_model_sync(model, folder_path, norm_stats=None, tick=None):
         next_tick = most_recent_tick + timedelta(minutes=5)
 
         # Build model input
-        x = build_multimodal_input(
-            prev_ticks,
-            folder_path=folder_path,
-            norm_stats=norm_stats
-        )
+        with capture_frames() as input_frames:
+            x = build_multimodal_input(
+                prev_ticks,
+                folder_path=folder_path,
+                norm_stats=norm_stats
+            )
         input_seconds = perf_counter() - started
 
         device = next(model.parameters()).device
@@ -303,14 +304,14 @@ def _run_model_sync(model, folder_path, norm_stats=None, tick=None):
         # Rain gating
         # ----------------------------
 
-        raw_prediction = (
+        before_clamp = (
             raw_prediction
             .detach()
             .cpu()
             .squeeze(0)
             .squeeze(0)
-            .clamp_min(0)
         )
+        raw_prediction = before_clamp.clamp_min(0)
 
         rain_probability = (
             torch.sigmoid(rain_logits)
@@ -347,6 +348,18 @@ def _run_model_sync(model, folder_path, norm_stats=None, tick=None):
 
             "prev_ticks": prev_ticks
         }
+        # Optional diagnostics must never cause a usable forecast to be discarded.
+        try:
+            result.update(
+                before_clamp=before_clamp.numpy(),
+                rain_logits=rain_logits.detach().cpu()[0, 0].numpy(),
+                model_last_radar=last_radar.detach().cpu()[0, 0].numpy(),
+                model_delta=delta.detach().cpu()[0, 0].numpy(),
+                input_frames=input_frames,
+                checkpoint=getattr(model, '_rain_timing_checkpoint', None),
+            )
+        except Exception as exc:
+            print(f"Forecast diagnostics unavailable: {type(exc).__name__}")
         record_forecast(most_recent_tick, next_tick, perf_counter()-started, input_seconds)
         return result
 

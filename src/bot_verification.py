@@ -11,6 +11,7 @@ from contextlib import closing
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
+import verification_diagnostics as diagnostics
 from masking import lowerLat, upperLat, lowerLong, upperLong, lat_long_to_pixel
 
 LOG = logging.getLogger(__name__)
@@ -68,6 +69,10 @@ def record_point(row, prediction, observed, forecast, radius):
             ready = stamp(prediction['generated_at'])
         submit('point', site, stamp(prediction['observed_at']), observed, radius, target,
                ready, forecast, None if forecast is None else int(forecast >= .003), central)
+        if forecast is not None and 'rain_probability' in prediction:
+            submit('diagnostics', site, stamp(prediction['observed_at']), target, ready,
+                   prediction.get('checkpoint'), prediction.get('input_frames', []),
+                   *diagnostics.sample(prediction, x, y))
     except Exception as exc:
         LOG.warning('Verification sample skipped (%s)', type(exc).__name__)
 
@@ -87,7 +92,7 @@ def record_delivery(markup, accepted, count):
         LOG.warning('Verification receipt skipped (%s)', type(exc).__name__)
 
 
-SCHEMA = """
+SCHEMA = diagnostics.SCHEMA + """
 CREATE TABLE IF NOT EXISTS points(
  site TEXT, observed TEXT, radar REAL, radius INTEGER, target TEXT,
  generated TEXT, forecast REAL, wet INTEGER, central REAL, PRIMARY KEY(site,observed));
@@ -128,6 +133,10 @@ def save(db, kind, values):
         db.execute('INSERT INTO attempts VALUES(?,?)', values)
     elif kind == 'weather':
         db.execute('INSERT OR IGNORE INTO weather_files VALUES(?,?)', values)
+    elif kind == 'input_attempt':
+        db.execute('INSERT INTO input_attempts VALUES(?,?,?)', values)
+    elif kind == 'diagnostics':
+        diagnostics.save(db, values, DATA / 'environment')
 
 
 def nearest(site, stations):
@@ -171,7 +180,8 @@ def reconcile(db, folder, today):
 def maintain(db):
     cutoff = stamp(now() - timedelta(days=90))
     with db:
-        for table, field in [('points','observed'),('gauges','tick'),('offers','accepted'),
+        for table, field in [('model_inputs','observed'),('model_outputs','observed'),
+                             ('input_attempts','recorded'),('points','observed'),('gauges','tick'),('offers','accepted'),
                              ('attempts','at'),('deliveries','accepted'),('weather_files','saved')]:
             db.execute(f'DELETE FROM {table} WHERE {field} < ?', (cutoff,))
     reconcile(db, DATA / 'environment' / 'rainfall', now().date())

@@ -24,6 +24,18 @@ _lock = threading.RLock()
 _started = False
 _attempt = contextvars.ContextVar('rain_timing_attempt', default=None)
 _weather = contextvars.ContextVar('rain_timing_weather', default=None)
+_frames = contextvars.ContextVar('verification_frames', default=None)
+
+
+@contextmanager
+def capture_frames():
+    """Keep the frames actually consumed by one inference, including cache hits."""
+    frames = []
+    token = _frames.set(frames)
+    try:
+        yield frames
+    finally:
+        _frames.reset(token)
 
 
 def safe(fn):
@@ -88,6 +100,8 @@ def attempt(tick):
 @safe
 def finish(tick, outcome):
     event('attempt_finished', tick=int(tick), outcome=outcome)
+    import bot_verification as verification
+    verification.submit('input_attempt', str(tick), verification.stamp(verification.now()), outcome)
 
 
 @safe
@@ -112,17 +126,22 @@ def weather_metadata(path):
 
 @safe
 def frame_selected(kind, metadata=None, tick=None):
-    if _attempt.get() is None:
+    frames = _frames.get()
+    if _attempt.get() is None and frames is None:
         return
     meta = metadata or {}
     source = meta.get('sources', {})
     # File identity only; no full local paths or weather station/coordinate rows.
-    event('frame_selected', path_kind=kind, tick=tick,
+    details = dict(path_kind=kind, tick=tick,
           sources={k:dict(sha256=v.get('sha256'),name=Path(v['path']).name) for k,v in source.items()},
           decoder=meta.get('decoder_version'),cleaning=meta.get('radar_cleaning_version'),
           cache_version=meta.get('cache_version'),array_sha256=meta.get('array_sha256'),
           weather_bounds_origin=meta.get('weather_bounds_origin'),
           weather=meta.get('weather_observation_bounds'), provenance_known=bool(source))
+    if frames is not None:
+        frames.append(details)
+    if _attempt.get() is not None:
+        event('frame_selected', **details)
 
 
 @safe

@@ -7,6 +7,7 @@ import sqlite3
 
 from bot_verification import DATA, cell, digest, now, stamp
 from telegram_code.feedback import REPORT_WINDOW
+from verification_diagnostics import report as diagnostic_report
 
 
 def classify(wet, observed):
@@ -101,7 +102,8 @@ def summary(db, feedback, at):
         human['conflict' if len(votes)>1 else classify(wet,next(iter(votes),None))] += 1
     direct_votes = Counter('conflict' if len(v)>1 else classify(True,next(iter(v),None))
                            for v in direct.values())
-    return dict(as_of_sgt=stamp(at), forecasts=counts, radar=radar, gauge_within_5km=gauge,
+    return dict(as_of_sgt=stamp(at), diagnostics=diagnostic_report(db),
+                forecasts=counts, radar=radar, gauge_within_5km=gauge,
                 forecast_offers=len(direct), linked_forecast_offers=len(linked),
                 forecast_offer_observations=alert_outcomes, forecast_offer_votes=direct_votes,
                 reported_same_cell=human, wet_predictions_radar_timing=radar_timing,
