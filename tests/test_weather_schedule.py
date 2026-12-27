@@ -370,12 +370,14 @@ class BotWiringTests(unittest.TestCase):
         app = Mock()
         application = Mock()
         from telegram_code.alert_wakeups import AlertWakeups
+        from telegram_code.feedback import FeedbackQueue
         builder = application.builder.return_value
+        builder.update_queue.return_value = builder
         builder.post_init.return_value = builder
         builder.post_shutdown.return_value = builder
         builder.bot.return_value.build.return_value = app
         app.bot_data = {}
-        env = dict(logging=logging, partial=partial, Application=application,
+        env = dict(logging=logging, partial=partial, Application=application, FeedbackQueue=FeedbackQueue,
                    AlertWakeups=AlertWakeups, deliver_notifications=Mock(),
                    bounded_weather_reply=lambda callback: callback,
                    CommandHandler=CommandHandler, CallbackQueryHandler=CallbackQueryHandler,
@@ -391,6 +393,7 @@ class BotWiringTests(unittest.TestCase):
             env[name] = Mock()
         exec(compile(ast.Module(body=[run], type_ignores=[]), str(path), 'exec'), env)
         env['run_bot'](None, '.', None)
+        self.assertIsInstance(builder.update_queue.call_args.args[0], FeedbackQueue)
         wakeups = builder.post_init.call_args.args[0].__self__
         builder.post_shutdown.assert_called_once_with(wakeups.stop)
         self.assertEqual(app.bot_data['wake_rain_outbox'], wakeups.after_commit)

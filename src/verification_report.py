@@ -6,7 +6,7 @@ import json
 import sqlite3
 
 from bot_verification import DATA, cell, digest, now, stamp
-from telegram_code.feedback import REPORT_WINDOW
+from telegram_code.feedback import LEGACY_WINDOW, REPORT_WINDOW, TOKEN_PREFIX
 from verification_diagnostics import report as diagnostic_report
 
 
@@ -39,23 +39,37 @@ def summary(db, feedback, at):
     seen, answered = set(), set()
     sent_forecasts = defaultdict(set)
     direct = defaultdict(set)
+    forecast_keys = set()
     window = Counter()
+    current_reports = Counter()
     if feedback is not None:
+        if feedback.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='feedback_events'").fetchone():
+            for token, raining, reported in feedback.execute(
+                    'SELECT token,raining,reported_at FROM feedback_events'):
+                if stamp(reported) <= stamp(at):
+                    current_reports['raining' if raining else 'dry'] += 1
+                    if digest(token) in accepted:
+                        answered.add(digest(token))
         for token, lat, lon, target, raining, kind in feedback.execute("""
             SELECT s.token,latitude,longitude,target_at,raining,kind FROM feedback_snapshots s
             LEFT JOIN feedback_reports r ON r.token=s.token"""):
             key = digest(token)
             t = datetime.fromisoformat(stamp(target))
+            current = token.startswith(TOKEN_PREFIX) and len(token) == len(TOKEN_PREFIX) + 16
             if key in accepted and key not in seen:
                 seen.add(key)
                 sent = datetime.fromisoformat(accepted[key])
-                usable = (t + REPORT_WINDOW - max(sent,t)).total_seconds()
+                usable = (REPORT_WINDOW.total_seconds() if current else
+                          (t + LEGACY_WINDOW - max(sent,t)).total_seconds())
                 window['expired' if usable <= 0 else 'under_one_minute' if usable < 60 else 'one_minute_or_more'] += 1
             if key in accepted and raining is not None:
                 answered.add(key)
             if key in accepted and kind == 'forecast':
+                forecast_keys.add(key)
                 for w,h in dimensions:
                     sent_forecasts[cell(lat,lon,w,h), stamp(t)].add(key)
+                if current:
+                    continue  # Current conditions never label the forecast target.
                 if raining is not None:
                     direct[key].add(raining)
                 else:
@@ -104,7 +118,8 @@ def summary(db, feedback, at):
                            for v in direct.values())
     return dict(as_of_sgt=stamp(at), diagnostics=diagnostic_report(db),
                 forecasts=counts, radar=radar, gauge_within_5km=gauge,
-                forecast_offers=len(direct), linked_forecast_offers=len(linked),
+                current_reports=current_reports,
+                forecast_offers=len(forecast_keys), linked_forecast_offers=len(linked),
                 forecast_offer_observations=alert_outcomes, forecast_offer_votes=direct_votes,
                 reported_same_cell=human, wet_predictions_radar_timing=radar_timing,
                 wet_predictions_gauge_timing=gauge_timing, feedback_store_available=feedback is not None,

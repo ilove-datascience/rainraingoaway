@@ -105,15 +105,26 @@ class VerificationTests(unittest.TestCase):
         self.assertEqual(r['forecast_offer_observations']['mm'],{'unknown':1})
         self.assertEqual((r['sent_messages'],r['sent_items'],r['offered_locations']),(2,3,1))
 
-    def test_early_expired_and_saved(self):
+    def test_current_feedback_counts_as_answer_without_labelling_target(self):
+        self.point(0,0,.2)
         with patch.object(feedback,'DB_PATH',Path(self.folder.name)/'f.db'):
             target = self.start + timedelta(minutes=5)
+            sent = feedback._time(self.start)
             row = feedback._snapshot(dict(kind='forecast',latitude=1.31,longitude=103.8,label='A',
-                observed_at=self.start,target_at=target),feedback._time(self.start))
-            token,_ = feedback._store_snapshots(1,[row],feedback._time(self.start))[0]
-            for minute in (0,10):
-                with self.assertRaises(feedback.FeedbackRejected):
-                    feedback._record_report(token,1,1,1,1,feedback._time(self.start+timedelta(minutes=minute)))
-            feedback._record_report(token,1,1,1,1,feedback._time(target))
-        self.drain()
-        self.assertEqual(self.report()['attempts'],{'early':1,'expired':1,'saved':1})
+                observed_at=self.start,target_at=target),sent)
+            token,_ = feedback._store_snapshots(1,[row],sent)[0]
+            v.record_delivery(SimpleNamespace(inline_keyboard=[[SimpleNamespace(
+                callback_data=f'rainfb:{token}:wet')]]), self.start, 1)
+            with self.assertRaises(feedback.FeedbackRejected):
+                feedback._record_report(token,1,1,1,1,sent+timedelta(hours=1),sent,'a')
+            feedback._record_report(token,1,1,1,1,sent+timedelta(minutes=40),sent,'b')
+            self.drain()
+            fb = feedback._connect()
+            self.addCleanup(fb.close)
+            report = self.report(fb)
+            self.assertEqual(report['attempts'],{'expired':1,'saved':1})
+            self.assertEqual(report['current_reports'],{'raining':1})
+            self.assertEqual(report['offer_window']['answered'],1)
+            self.assertEqual(report['forecast_offers'],1)
+            self.assertEqual(report['forecast_offer_votes'],{})
+            self.assertEqual(report['reported_same_cell'],{'unknown':1})

@@ -17,11 +17,27 @@ logger = logging.getLogger(__name__)
 DB_PATH = Path(__file__).resolve().parents[2] / 'data' / 'forecast_feedback.sqlite3'
 SGT = timezone(timedelta(hours=8))
 UTC = timezone.utc
-REPORT_WINDOW_MINUTES = 5
-REPORT_WINDOW = timedelta(minutes=REPORT_WINDOW_MINUTES)
-FEEDBACK_PROMPT = ('Were you there? Tap the named location below to report rain at the shown SGT time.\n'
-                   f'Reports close {REPORT_WINDOW_MINUTES} minutes after that time.')
-CALLBACK_PATTERN = r'^rainfb:[A-Za-z0-9_-]{16}:(?:dry|wet)$'
+REPORT_WINDOW = timedelta(hours=1)
+LEGACY_WINDOW = timedelta(minutes=5)
+FEEDBACK_PROMPT = 'Raining there now? Tap within 1 hour.\nWe record your reply time.'
+TOKEN_PREFIX = 'now_'
+CALLBACK_PATTERN = rf'^rainfb:{TOKEN_PREFIX}[A-Za-z0-9_-]{{16}}:(?:dry|wet)$'
+
+
+class FeedbackQueue(asyncio.Queue):
+    """Stamp incoming callbacks before slow handlers can delay them."""
+    def __init__(self):
+        super().__init__()
+        self.receipts = {}
+
+    def put_nowait(self, update):
+        query = getattr(update, 'callback_query', None)
+        data = getattr(query, 'data', None)
+        if isinstance(data, str) and re.fullmatch(CALLBACK_PATTERN, data):
+            self.receipts.setdefault(query.id, _utc_now())
+            if len(self.receipts) > 4096:
+                self.receipts.pop(next(iter(self.receipts)))
+        super().put_nowait(update)
 
 
 class FeedbackRejected(ValueError):
@@ -70,8 +86,6 @@ def _snapshot(value, now):
         raise ValueError('Invalid snapshot time order')
     if value['kind'] == 'radar' and target != observed:
         raise ValueError('Radar target must match its observation time')
-    if now >= target + REPORT_WINDOW:
-        raise FeedbackRejected('This report window has closed. Please use a recent weather update.')
     result = dict(kind=value['kind'], latitude=latitude, longitude=longitude,
                   label=label, observed_at=observed.isoformat(), target_at=target.isoformat())
     for key in ('location_id', 'settings_version'):
@@ -116,6 +130,13 @@ def _connect():
                 first_reported_at TEXT NOT NULL, reported_at TEXT NOT NULL,
                 PRIMARY KEY(token,user_id)
             );
+            CREATE TABLE IF NOT EXISTS feedback_events (
+                callback_id TEXT PRIMARY KEY NOT NULL,
+                token TEXT NOT NULL REFERENCES feedback_snapshots(token),
+                user_id INTEGER NOT NULL, raining INTEGER NOT NULL CHECK(raining IN (0,1)),
+                message_id INTEGER NOT NULL, reported_at TEXT NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS feedback_event_time ON feedback_events(reported_at);
         ''')
         return connection
     except Exception:
@@ -129,7 +150,7 @@ def _store_snapshots(chat_id, snapshots, now):
     try:
         with connection:
             for snapshot in snapshots:
-                token = secrets.token_urlsafe(12)
+                token = TOKEN_PREFIX + secrets.token_urlsafe(12)
                 row = dict(snapshot, token=token, chat_id=chat_id, created_at=now.isoformat())
                 connection.execute('''INSERT INTO feedback_snapshots
                     (token,chat_id,kind,latitude,longitude,label,location_id,settings_version,
@@ -143,7 +164,7 @@ def _store_snapshots(chat_id, snapshots, now):
 
 
 async def prepare_feedback(chat_id, snapshots):
-    """Persist up to six immutable claims and return their time/place-specific buttons.
+    """Save the weather context and offer current-condition buttons per location.
 
     Invalid or unavailable feedback must never prevent the original weather send.
     Snapshot times without a timezone follow the bot's existing SGT convention.
@@ -156,14 +177,8 @@ async def prepare_feedback(chat_id, snapshots):
         normalized = [_snapshot(item, now) for item in snapshots]
         prepared = await asyncio.to_thread(_store_snapshots, chat_id, normalized, now)
         rows = []
-        mixed_times = len({item['target_at'] for _, item in prepared}) > 1
         for token, snapshot in prepared:
-            target = datetime.fromisoformat(snapshot['target_at']).astimezone(SGT)
-            # The message already shows the shared time; retain per-place times
-            # only when a batched alert refers to different forecast windows.
             place = snapshot['label']
-            if mixed_times:
-                place += f' · {target:%H:%M}'
             buttons = [
                 InlineKeyboardButton(f'{place} · No rain', callback_data=f'rainfb:{token}:dry'),
                 InlineKeyboardButton(f'{place} · Raining', callback_data=f'rainfb:{token}:wet'),
@@ -179,7 +194,7 @@ async def prepare_feedback(chat_id, snapshots):
         return None
 
 
-def _record_report(token, chat_id, user_id, message_id, raining, now):
+def _record_report(token, chat_id, user_id, message_id, raining, now, sent, callback_id):
     connection = _connect()
     try:
         with connection:
@@ -189,22 +204,16 @@ def _record_report(token, chat_id, user_id, message_id, raining, now):
             snapshot = dict(row)
             for key in ('observed_at', 'target_at'):
                 snapshot[key] = datetime.fromisoformat(snapshot[key])
-            # Validate persisted facts too, including the age of an actual-radar claim.
-            if now >= snapshot['target_at'] + REPORT_WINDOW:
-                verification.submit('attempt', verification.stamp(now), 'expired')
             _snapshot(snapshot, now)
-            target = snapshot['target_at']
-            if now < target:
-                verification.submit('attempt', verification.stamp(now), 'early')
-                local = target.astimezone(SGT)
-                raise FeedbackRejected(f'This forecast is for {local:%H:%M} SGT. Please report then, only if you are there.')
-            connection.execute('''INSERT INTO feedback_reports
-                (token,user_id,raining,message_id,first_reported_at,reported_at)
-                VALUES (?,?,?,?,?,?)
-                ON CONFLICT(token,user_id) DO UPDATE SET
-                    raining=excluded.raining, message_id=excluded.message_id,
-                    reported_at=excluded.reported_at''',
-                (token,user_id,int(raining),message_id,now.isoformat(),now.isoformat()))
+            if now < sent or now >= sent + REPORT_WINDOW:
+                verification.submit('attempt', verification.stamp(now), 'expired')
+                raise FeedbackRejected('Reporting closed. Use a newer update.')
+            saved = connection.execute('''INSERT INTO feedback_events
+                (callback_id,token,user_id,raining,message_id,reported_at)
+                VALUES (?,?,?,?,?,?) ON CONFLICT(callback_id) DO NOTHING''',
+                (callback_id, token, user_id, int(raining), message_id, now.isoformat()))
+            if not saved.rowcount:
+                raise FeedbackRejected('Already saved.')
         verification.submit('attempt', verification.stamp(now), 'saved')
         return snapshot
     finally:
@@ -224,9 +233,13 @@ async def handle_feedback(update, context):
     if query is None:
         return
     try:
+        now = _utc_now()
+        queue = getattr(context, 'update_queue', None)
+        if isinstance(queue, FeedbackQueue):
+            now = queue.receipts.pop(query.id, now)
         data = query.data
         if not isinstance(data, str) or re.fullmatch(CALLBACK_PATTERN, data) is None:
-            raise FeedbackRejected('This feedback button is invalid. Please use a recent weather update.')
+            raise FeedbackRejected('Use a newer update to report current rain.')
         user = getattr(query, 'from_user', None)
         if user is None or getattr(user, 'is_bot', False):
             raise FeedbackRejected('A signed-in person must submit this report.')
@@ -243,7 +256,7 @@ async def handle_feedback(update, context):
         message_id = _integer(message.message_id, 'message ID', minimum=1)
         _, token, condition = data.split(':')
         snapshot = await asyncio.to_thread(_record_report, token, chat_id, user_id, message_id,
-                                          condition == 'wet', _utc_now())
+                                          condition == 'wet', now, _time(message.date), query.id)
     except FeedbackRejected as exc:
         await _answer(query, str(exc))
         return
@@ -256,4 +269,4 @@ async def handle_feedback(update, context):
         return
     # Telegram shows a brief notice only to the reporter, without an OK dialog.
     condition_text = 'raining' if condition == 'wet' else 'not raining'
-    await _answer(query, f'Saved: {snapshot["label"]} — {condition_text}. Thanks!')
+    await _answer(query, f'{snapshot["label"]} · {condition_text} · {now.astimezone(SGT):%H:%M:%S} SGT ✓')

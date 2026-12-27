@@ -1,30 +1,16 @@
 # Forecast and radar feedback
 
-Weather messages with a known location now include **Not raining** and **Raining**
-buttons. Each button identifies the location, Singapore time, and whether the
-report concerns a forecast or an actual radar observation. Report only conditions
-you personally observed at that location and time.
+Report what you see at the named location **right now**. The buttons open
+immediately and close one hour after Telegram sends the message, even when the
+radar image is older or the forecast is for later. Request a fresh update after expiry.
 
-- Forecast reports open at the forecast's target time, not when the message arrives.
-- Reports close 5 minutes after the displayed target time. Request **My forecast**
-  or **Current radar** for a recent update when an old button has expired.
-- Tapping the other button corrects your report. Repeated taps do not create extra
-  votes for that message/location. Members of a group can each give their own report;
-  reports do not replace the group's shared buttons. Successful taps show a brief
-  confirmation such as "Saved: Main — not raining. Thanks!" only to the reporter.
-  Confirmations and errors disappear automatically, with no OK dialog to dismiss.
-- Saved-location forecasts, shared-location forecasts, actual radar, radar fallbacks,
-  and newly generated automatic notices support feedback. A map with no known
-  location and old queued notices without location snapshots have no feedback buttons.
-- Automatic notices may show an actual radar map alongside a future forecast claim.
-  The **forecast** button refers to the forecast time; **radar** refers to observation
-  time. Reports are stored against that specific claim.
+Each tap records a separate observation. Only the reporter sees the confirmation,
+for example "Main · raining · 12:14:03 SGT ✓". Buttons stay available to the group.
+Older messages that asked about a specific weather time require a fresh update.
 
-The bot preserves the coordinates, label, observation and target times, radar and
-forecast values when available, and neighbourhood radius in metres. Later changes
-to saved locations do not change earlier reports. The report time is stored
-separately from the weather time. Radar and model values are relative intensities,
-not millimetres of rainfall.
+Saved and shared locations, actual radar, radar fallbacks and automatic notices
+support feedback when a location is available. The original message context stays
+fixed even if the user moves a saved location.
 
 ## Storage and deployment
 
@@ -41,16 +27,19 @@ git pull
 docker compose -f compose.bot.yaml up -d --build bot
 ```
 
-The `feedback_snapshots` table stores immutable weather context. The
-`feedback_reports` table has one current vote per snapshot token and Telegram user,
-including the source message ID, first reporting time and latest correction time.
-Times are timezone-aware UTC ISO strings; buttons display Singapore time.
+The bot adds `feedback_events` on first use. Join its token to
+`feedback_snapshots.token` for immutable location and message context. Use
+`feedback_events.reported_at` for the observation, never the snapshot's
+`observed_at` or `target_at`. Telegram provides no phone tap timestamp. The bot
+timestamps callbacks in UTC on entry to the polling queue, before waiting for
+handlers or storage. Network and polling delays remain possible. A duplicate
+callback ID cannot insert another observation.
 
-For local analysis, join `feedback_reports.token = feedback_snapshots.token`.
-`raining = 0` means the person reported no rain; `raining = 1` means rain.
-Deduplicate by location, weather time and reporter when comparing reports across
-several messages about the same event. Several people may disagree about the same
-event, so retain that disagreement rather than treating every report as ground truth.
+The legacy `feedback_reports` table retains original target-time votes unchanged.
+Current events count toward participation and are summarized separately from
+target-time votes. For analysis, keep distinct times, account for repeated reports
+by the same person and retain disagreement between people. A value of 1 for
+`raining` means rain and 0 means dry.
 
 These are unverified, point-location human observations. They do not change the
 live model, suppress alerts, or enter training automatically. Compare them with

@@ -136,7 +136,7 @@ def main():
                 y -= .033
         else:
             y -= .013
-    middle.text(0, y-.005, 'Were you there? Report at the shown SGT time.\nReports close 30 minutes after that time.',
+    middle.text(0, y-.005, feedback.FEEDBACK_PROMPT,
                 fontsize=9, color='#60748b', va='top', linespacing=1.5)
     y -= .115
     for row in keyboard.inline_keyboard:

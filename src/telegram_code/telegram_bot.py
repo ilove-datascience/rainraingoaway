@@ -10,7 +10,7 @@ from telegram_code.daily_forecast import weather_command
 from telegram_code.weather_schedule import (
     weather_alerts_command, weather_alerts_callback, schedule_weather,
 )
-from telegram_code.feedback import handle_feedback
+from telegram_code.feedback import FeedbackQueue, handle_feedback
 from telegram_code.alert_wakeups import AlertWakeups
 from telegram_code.notification_delivery import deliver_notifications
 from telegram_code.request_budget import bounded_weather_reply
@@ -47,6 +47,7 @@ def run_bot(model, folder_path, model_ready_queue, norm_stats=None) -> None:
         model_ready_queue=model_ready_queue), deliver_notifications)
     app = (
         Application.builder()
+        .update_queue(FeedbackQueue())
         .post_init(wakeups.start)
         .post_shutdown(wakeups.stop)
         .bot(CuteBot(token=token, request=HTTPXRequest(

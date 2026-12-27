@@ -23,6 +23,7 @@ class FeedbackTests(unittest.IsolatedAsyncioTestCase):
                         patch.object(feedback, '_utc_now', side_effect=lambda: self.now)):
             patcher.start()
             self.addCleanup(patcher.stop)
+        self.serial = 0
         self.facts = dict(kind='radar', latitude=1.31, longitude=103.8, label='Main',
                           location_id=0, settings_version=4, observed_at=self.now,
                           target_at=self.now, radar_value=.22, forecast_value=None,
@@ -39,8 +40,9 @@ class FeedbackTests(unittest.IsolatedAsyncioTestCase):
     def update(self, data, chat_id=-1001, user_id=42):
         user = SimpleNamespace(id=user_id, is_bot=False)
         chat = SimpleNamespace(id=chat_id)
-        query = SimpleNamespace(data=data, from_user=user,
-                                message=SimpleNamespace(chat=chat, message_id=123),
+        self.serial += 1
+        query = SimpleNamespace(id=str(self.serial), data=data, from_user=user,
+                                message=SimpleNamespace(chat=chat, message_id=123, date=self.facts["observed_at"]),
                                 answer=AsyncMock())
         return SimpleNamespace(callback_query=query, effective_chat=chat, effective_user=user)
 
@@ -65,80 +67,81 @@ class FeedbackTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((saved['latitude'], saved['longitude'], saved['radius_m']), (1.31, 103.8, 250))
         self.assertEqual(saved['settings_version'], 4)
         self.facts.update(label='Moved', latitude=1.4)
-        self.assertEqual(await self.vote(markup), 'Saved: Main — not raining. Thanks!')
+        self.assertEqual(await self.vote(markup), 'Main · not raining · 12:00:00 SGT ✓')
         self.assertEqual(self.rows('feedback_snapshots')[0]['label'], 'Main')
 
-    async def test_repeat_vote_and_correction_replace_only_own_report(self):
+    async def test_each_report_has_its_own_time_and_retry_is_idempotent(self):
         markup = await self.buttons()
-        self.assertEqual(await self.vote(markup), 'Saved: Main — not raining. Thanks!')
-        first = self.rows('feedback_reports')[0]
-        self.assertEqual(first['raining'], 0)
-        self.now += timedelta(minutes=2)
-        await self.vote(markup)
-        self.assertEqual(len(self.rows('feedback_reports')), 1)
-        self.assertEqual(await self.vote(markup, wet=True), 'Saved: Main — raining. Thanks!')
-        corrected = self.rows('feedback_reports')[0]
-        self.assertEqual(corrected['raining'], 1)
-        self.assertEqual(corrected['first_reported_at'], first['first_reported_at'])
-        self.assertEqual(corrected['reported_at'], self.now.isoformat())
-        self.assertEqual(corrected['message_id'], 123)
+        self.assertIn('not raining', await self.vote(markup))
+        self.now += timedelta(minutes=33, seconds=17, microseconds=456)
+        update = self.update(markup.inline_keyboard[0][1].callback_data)
+        for _ in range(2):
+            await feedback.handle_feedback(update, None)
+        reports = self.rows('feedback_events')
+        self.assertEqual([r['raining'] for r in reports], [0, 1])
+        self.assertEqual(reports[1]['reported_at'], self.now.isoformat())
+        self.assertFalse(self.rows('feedback_reports'))
 
     async def test_group_members_can_disagree_without_overwriting_each_other(self):
         markup = await self.buttons()
         await asyncio.gather(self.vote(markup, user_id=41), self.vote(markup, wet=True, user_id=42))
-        reports = sorted(self.rows('feedback_reports'), key=lambda row: row['user_id'])
+        reports = sorted(self.rows('feedback_events'), key=lambda row: row['user_id'])
         self.assertEqual([(row['user_id'], row['raining']) for row in reports], [(41, 0), (42, 1)])
 
-    async def test_forecast_opens_at_target_and_closes_after_five_minutes(self):
+    async def test_forecast_opens_immediately_and_closes_one_hour_from_send(self):
         target = self.now + timedelta(minutes=5)
         markup = await self.buttons(kind='forecast', target_at=target, forecast_value=.2)
-        self.assertEqual('Main · No rain', markup.inline_keyboard[0][0].text)
-        self.assertIn('Please report then', await self.vote(markup))
-        self.assertFalse(self.rows('feedback_reports'))
-        self.now = target
-        self.assertEqual(await self.vote(markup), 'Saved: Main — not raining. Thanks!')
-        self.assertIn('Reports close 5 minutes', feedback.FEEDBACK_PROMPT)
-        self.now = target + timedelta(minutes=4, seconds=59)
-        self.assertIn('Saved:', await self.vote(markup))
-        self.now = target + timedelta(minutes=5)
+        self.assertIn('now', feedback.FEEDBACK_PROMPT)
+        self.assertIn('1 hour', feedback.FEEDBACK_PROMPT)
+        self.assertIn('12:00:00 SGT', await self.vote(markup))
+        self.now += timedelta(hours=1)
         self.assertIn('closed', await self.vote(markup, wet=True))
-        self.assertEqual(self.rows('feedback_reports')[0]['raining'], 0)
+        self.assertEqual(len(self.rows('feedback_events')), 1)
 
-    async def test_expired_and_future_radar_do_not_get_buttons(self):
-        self.assertIsNone(await self.buttons(observed_at=self.now - timedelta(minutes=5),
-                                             target_at=self.now - timedelta(minutes=5)))
-        self.assertIsNone(await self.buttons(observed_at=self.now + timedelta(minutes=1),
-                                             target_at=self.now + timedelta(minutes=1)))
+    async def test_delayed_queue_uses_arrival_even_across_expiry(self):
+        old = self.now - timedelta(minutes=35)
+        markup = await self.buttons(observed_at=old, target_at=old)
+        update = self.update(markup.inline_keyboard[0][1].callback_data)
+        queue = feedback.FeedbackQueue()
+        self.now += timedelta(minutes=59, seconds=59, microseconds=999999)
+        received = self.now
+        await queue.put(update)
+        self.now += timedelta(seconds=5)
+        await feedback.handle_feedback(await queue.get(), SimpleNamespace(update_queue=queue))
+        self.assertEqual(self.rows('feedback_events')[0]['reported_at'], received.isoformat())
+        self.assertIn('12:59:59 SGT', update.callback_query.answer.await_args.args[0])
+        self.assertFalse(queue.receipts)
+
+    async def test_future_radar_and_legacy_buttons(self):
+        future = self.now + timedelta(minutes=1)
+        self.assertIsNone(await self.buttons(observed_at=future, target_at=future))
+        update = self.update('rainfb:' + 'a'*16 + ':wet')
+        await feedback.handle_feedback(update, None)
+        self.assertIn('newer update', update.callback_query.answer.await_args.args[0])
         self.assertFalse(self.db.exists())
-
-    async def test_existing_radar_button_expires(self):
-        markup = await self.buttons()
-        self.now += timedelta(minutes=5)
-        self.assertIn('closed', await self.vote(markup))
-        self.assertFalse(self.rows('feedback_reports'))
 
     async def test_naive_singapore_time_matches_aware_utc_time(self):
         markup = await self.buttons(observed_at=datetime(2026, 9, 29, 12),
                                     target_at=datetime(2026, 9, 29, 12))
-        self.assertEqual(await self.vote(markup), 'Saved: Main — not raining. Thanks!')
+        self.assertEqual(await self.vote(markup), 'Main · not raining · 12:00:00 SGT ✓')
         self.assertEqual(self.rows('feedback_snapshots')[0]['target_at'], self.now.isoformat())
 
     async def test_forwarded_cross_chat_button_cannot_submit(self):
         markup = await self.buttons()
         self.assertIn('does not belong', await self.vote(markup, chat_id=-999))
-        self.assertFalse(self.rows('feedback_reports'))
+        self.assertFalse(self.rows('feedback_events'))
 
     async def test_malformed_unknown_and_unverified_callbacks_do_not_write_reports(self):
         markup = await self.buttons()
         for data in ('rainfb:bad:wet', 'rainfb:' + 'a' * 16 + ':wet', None):
             update = self.update(data)
             await feedback.handle_feedback(update, None)
-            self.assertNotIn('Saved:', update.callback_query.answer.await_args.args[0])
+            self.assertNotIn('✓', update.callback_query.answer.await_args.args[0])
         update = self.update(markup.inline_keyboard[0][0].callback_data)
         update.effective_user = SimpleNamespace(id=999)
         await feedback.handle_feedback(update, None)
         self.assertIn('could not be verified', update.callback_query.answer.await_args.args[0])
-        self.assertFalse(self.rows('feedback_reports'))
+        self.assertFalse(self.rows('feedback_events'))
 
     async def test_invalid_snapshot_does_not_create_database(self):
         for changed in (dict(latitude=float('nan')), dict(longitude=float('inf')),
@@ -155,7 +158,7 @@ class FeedbackTests(unittest.IsolatedAsyncioTestCase):
         await self.vote(markup)
         with patch.object(feedback, '_record_report', side_effect=sqlite3.OperationalError('locked')):
             self.assertIn('could not be saved', await self.vote(markup, wet=True))
-        self.assertEqual(self.rows('feedback_reports')[0]['raining'], 0)
+        self.assertEqual(self.rows('feedback_events')[0]['raining'], 0)
 
     async def test_new_module_instance_can_read_buttons_from_before_restart(self):
         markup = await self.buttons()
@@ -166,18 +169,18 @@ class FeedbackTests(unittest.IsolatedAsyncioTestCase):
         restarted._utc_now = lambda: self.now
         update = self.update(markup.inline_keyboard[0][0].callback_data)
         await restarted.handle_feedback(update, None)
-        update.callback_query.answer.assert_awaited_once_with('Saved: Main — not raining. Thanks!', show_alert=False)
-        self.assertEqual(len(self.rows('feedback_reports')), 1)
+        update.callback_query.answer.assert_awaited_once_with('Main · not raining · 12:00:00 SGT ✓', show_alert=False)
+        self.assertEqual(len(self.rows('feedback_events')), 1)
 
-    async def test_mixed_target_times_remain_visible(self):
+    async def test_buttons_never_point_to_mixed_forecast_times(self):
         snapshots = [dict(self.facts, label='Main', kind='forecast',
                           target_at=self.now + timedelta(minutes=5)),
                      dict(self.facts, label='Office', kind='forecast',
                           target_at=self.now + timedelta(minutes=10))]
         markup = await feedback.prepare_feedback(-1001, snapshots)
         texts = [button.text for row in markup.inline_keyboard for button in row]
-        self.assertIn('Main · 12:05 · No rain', texts)
-        self.assertIn('Office · 12:10 · Raining', texts)
+        self.assertIn('Main · No rain', texts)
+        self.assertIn('Office · Raining', texts)
 
     async def test_named_full_width_buttons_disambiguate_similar_long_labels(self):
         snapshots = [dict(self.facts, label='Very long matching prefix home', display_index=2),
@@ -186,8 +189,8 @@ class FeedbackTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(markup.inline_keyboard[0][0].text.startswith('Very long matching prefix home · No rain'))
         self.assertTrue(markup.inline_keyboard[2][0].text.startswith('Very long matching prefix work · No rain'))
         self.assertEqual(await self.vote(SimpleNamespace(inline_keyboard=markup.inline_keyboard[2:])),
-                         'Saved: Very long matching prefix work — not raining. Thanks!')
-        report = self.rows('feedback_reports')[0]
+                         'Very long matching prefix work · not raining · 12:00:00 SGT ✓')
+        report = self.rows('feedback_events')[0]
         saved = next(row for row in self.rows('feedback_snapshots') if row['token'] == report['token'])
         self.assertEqual(saved['label'], 'Very long matching prefix work')
 
