@@ -9,6 +9,11 @@ from zoneinfo import ZoneInfo
 import pandas as pd
 import requests
 
+if __name__ == "__main__" and not __package__:
+    from observations import capture_wind
+else:
+    from scraping.observations import capture_wind
+
 URL_humidity = "https://api-open.data.gov.sg/v2/real-time/api/relative-humidity"
 URL_TEMP = "https://api-open.data.gov.sg/v2/real-time/api/air-temperature"
 URL_WIND_DIR = "https://api-open.data.gov.sg/v2/real-time/api/wind-direction"
@@ -86,7 +91,15 @@ def fetch_once(query_date: Optional[Union[str, datetime]] = None) -> pd.DataFram
 
     data_list = []
     for url in url_list:
-        payload = _get_json_with_retry(url, params=params)
+        wind = url in (URL_WIND_DIR, URL_WIND_SPEED)
+        try:
+            payload = _get_json_with_retry(url, params=params)
+        except Exception as exc:
+            if wind:
+                capture_wind(url, None, type(exc).__name__)
+            raise
+        if wind:
+            capture_wind(url, payload)
         data_list.append(payload["data"])
 
     stations = {

@@ -34,3 +34,13 @@ The same database retains three additional tables for 90 days. The report includ
 - `input_attempts` records queue outcomes such as waiting for history, expired, failed or usable. Retries can produce multiple outcomes per tick. Missing-output counts include prior records without diagnostics. These counters do not measure delivery or skill.
 
 For a deployment check, verify that a fresh processed tick has one stable checkpoint, three chronological frames and one output per eligible cell. Compare the maximum final value across that cell's pixels with the stored point forecast. Inspect missing outputs, weather fallback, unverified sources and late wind offsets before interpreting any comparison.
+
+## Passive weather archive added December 27, 2026
+
+The bot runs a background worker writing to `/app/data/observations.sqlite3` with 90 days of retention by receipt time. Run `docker compose -f compose.bot.yaml exec -T bot python -m scraping.observations` to check successful polls, gaps, latest observation and receipt times. Older images ignore the file.
+
+- [NEA lightning](https://data.gov.sg/datasets/d_08238953fe0f6dd13f10714ebfbcb9f9/view) is polled every two minutes using overlapping pages. Each interval contains its update time and a list of strike times, types, latitudes and longitudes. Empty lists are valid observations. Missing intervals remain unknown. See the [source review](weather-source-review-20261226.md) for limitations.
+- [NOAA Aviation Weather Center METAR](https://aviationweather.gov/data/api/) is checked every five minutes for the previous two hours at WSSS and WSSL. The archive keeps QNH in hPa, provider receipt time and the raw report. A poll does not imply a new airport observation.
+- Existing NEA requests supply wind direction in degrees and speed in knots before station matching. Each retained value includes coordinates and its own source time. No extra wind requests are made. The bounded queue may lose records during shutdown, storage failures or overload.
+
+The observations table keeps changed versions in UTC. For replay, filter by both observed and received times at or before issue, then take the last received version per source, station and observed time. The latest_observations view includes later corrections and is only for current inspection. The polls table records outcomes including failures and decoded response bytes where available. Wind logs one outcome after request retries. A successful response can still contain stale observations. Neither lightning nor pressure affects predictions or alerts.

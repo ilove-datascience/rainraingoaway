@@ -99,6 +99,11 @@ def ensure_normalization_stats():
 
 def main() -> None:
     try:
+        from scraping.observations import start as start_archive
+        start_archive()
+    except Exception as exc:
+        print(f"Weather archive unavailable: {type(exc).__name__}")
+    try:
         import bot_verification
         bot_verification.start()
     except Exception as exc:
