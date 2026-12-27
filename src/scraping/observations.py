@@ -11,15 +11,19 @@ import threading
 import time
 
 import requests
+if __package__:
+    from . import icon_wind
+else:
+    import icon_wind
 
 LOG = logging.getLogger(__name__)
 DB = Path(__file__).resolve().parents[2] / 'data' / 'observations.sqlite3'
 SGT = timezone(timedelta(hours=8))
-INTERVAL = {'lightning': 120, 'pressure': 300}
+INTERVAL = {'lightning': 120, 'pressure': 300, icon_wind.SOURCE: 3600}
 WIND = {'wind-direction': 'degrees', 'wind-speed': 'knots'}
 _pending = queue.Queue(64)
 _started = False
-SCHEMA = """
+SCHEMA = icon_wind.SCHEMA + """
 CREATE TABLE IF NOT EXISTS observations (
  source TEXT, station TEXT, observed TEXT, received TEXT, revision TEXT, payload TEXT,
  PRIMARY KEY(source,station,observed,received));
@@ -92,7 +96,9 @@ def parse(source, payload):
 
 
 def fetch(source):
-    if source == 'lightning':
+    if source == icon_wind.SOURCE:
+        url, params = icon_wind.URL, icon_wind.params()
+    elif source == 'lightning':
         url = 'https://api-open.data.gov.sg/v2/real-time/api/weather'
         # Recent overlapping page catches missed two-minute updates.
         params = dict(api='lightning', date=datetime.now(SGT).strftime('%Y-%m-%dT%H:%M:%S'))
@@ -109,13 +115,18 @@ def fetch(source):
 
 def archive(db, source, received, payload, size=None, error=None):
     rows = []
+    forecasts = []
     try:
-        if payload is not None:
+        if source == icon_wind.SOURCE and payload is not None:
+            forecasts = icon_wind.unpack(payload, received)
+        elif payload is not None:
             rows = list(parse(source, payload))
     except Exception as exc:
         error = type(exc).__name__
     with db:
-        inserted = 0
+        db.executemany('INSERT INTO wind_forecasts VALUES(?,?,?,?)',
+                       [(source, received, valid, cells) for valid, cells in forecasts])
+        inserted = len(forecasts)
         for station, observed, fields in rows:
             body = json.dumps(fields, sort_keys=True, separators=(',', ':'), allow_nan=False)
             revision = hashlib.sha256(body.encode()).hexdigest()
@@ -126,10 +137,10 @@ def archive(db, source, received, payload, size=None, error=None):
                 continue
             inserted += db.execute('INSERT INTO observations VALUES(?,?,?,?,?,?)',
                                    (source, station, observed, received, revision, body)).rowcount
-        outcome = error or ('ok' if rows else 'no_data')
+        outcome = error or ('ok' if rows or forecasts else 'no_data')
         db.execute('INSERT INTO polls VALUES(?,?,?,?,?,?,?)',
                    (source, received, outcome, max((r[1] for r in rows), default=None),
-                    len(rows), inserted, size))
+                    len(rows) + len(forecasts), inserted, size))
     if outcome != 'ok':
         LOG.warning('Weather archive %s: %s', source, outcome)
 
@@ -169,6 +180,7 @@ def run():
                         with db:
                             db.execute('DELETE FROM observations WHERE received < ?', (cutoff,))
                             db.execute('DELETE FROM polls WHERE received < ?', (cutoff,))
+                            db.execute('DELETE FROM wind_forecasts WHERE received < ?', (cutoff,))
                         prune = time.monotonic() + 3600
                     try:
                         event = _pending.get(timeout=max(0, min(due.values())-time.monotonic()))
@@ -200,6 +212,8 @@ def status(db):
         result[source] = dict(attempts=attempts, successes=successes or 0,
             latest_utc=latest, last_success_utc=last_ok,
             max_success_gap_s=round(gap,1) if gap is not None else None, decoded_bytes=size)
+    result[icon_wind.SOURCE]['latest_valid_utc'] = db.execute(
+        'SELECT max(valid) FROM wind_forecasts WHERE source=?', (icon_wind.SOURCE,)).fetchone()[0]
     return result
 
 
