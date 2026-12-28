@@ -12,18 +12,19 @@ import time
 
 import requests
 if __package__:
-    from . import icon_wind
+    from . import atmosphere, icon_wind, rainfall_schema
 else:
-    import icon_wind
+    import atmosphere, icon_wind, rainfall_schema
 
 LOG = logging.getLogger(__name__)
 DB = Path(__file__).resolve().parents[2] / 'data' / 'observations.sqlite3'
 SGT = timezone(timedelta(hours=8))
-INTERVAL = {'lightning': 120, 'pressure': 300, icon_wind.SOURCE: 3600}
+INTERVAL = {'lightning': 120, 'live_rainfall': 120, 'pressure': 300, icon_wind.SOURCE: 3600,
+            **dict.fromkeys(atmosphere.PROFILES, 3600)}
 WIND = {'wind-direction': 'degrees', 'wind-speed': 'knots'}
 _pending = queue.Queue(64)
 _started = False
-SCHEMA = icon_wind.SCHEMA + """
+SCHEMA = icon_wind.SCHEMA + atmosphere.SCHEMA + """
 CREATE TABLE IF NOT EXISTS observations (
  source TEXT, station TEXT, observed TEXT, received TEXT, revision TEXT, payload TEXT,
  PRIMARY KEY(source,station,observed,received));
@@ -68,10 +69,14 @@ def parse(source, payload):
                 continue
             observed = datetime.fromtimestamp(row['obsTime'], timezone.utc).isoformat()
             yield station, observed, dict(qnh_hpa=number(row['altim'], 850, 1100),
-                provider_receipt=timestamp(row['receiptTime']), raw=row['rawOb'])
+                provider_receipt=timestamp(row['receiptTime']), raw=row['rawOb'],
+                metar=atmosphere.airport(row))
         return
     if payload['code'] != 0:
         raise ValueError('NEA feed error')
+    if source == 'live_rainfall':
+        yield from atmosphere.live_gauges(payload)
+        return
     data = payload['data']
     if source == 'lightning':
         for r in data['records']:
@@ -98,6 +103,10 @@ def parse(source, payload):
 def fetch(source):
     if source == icon_wind.SOURCE:
         url, params = icon_wind.URL, icon_wind.params()
+    elif source in atmosphere.PROFILES:
+        url, params = icon_wind.URL, icon_wind.params(*atmosphere.PROFILES[source])
+    elif source == 'live_rainfall':
+        url, params = rainfall_schema.URL, {}
     elif source == 'lightning':
         url = 'https://api-open.data.gov.sg/v2/real-time/api/weather'
         # Recent overlapping page catches missed two-minute updates.
@@ -119,12 +128,17 @@ def archive(db, source, received, payload, size=None, error=None):
     try:
         if source == icon_wind.SOURCE and payload is not None:
             forecasts = icon_wind.unpack(payload, received)
+        elif source in atmosphere.PROFILES and payload is not None:
+            _, grid, fields = atmosphere.PROFILES[source]
+            forecasts = icon_wind.unpack(payload, received, grid, fields)
         elif payload is not None:
             rows = list(parse(source, payload))
     except Exception as exc:
         error = type(exc).__name__
     with db:
-        db.executemany('INSERT INTO wind_forecasts VALUES(?,?,?,?)',
+        insert = ('INSERT INTO atmospheric_forecasts VALUES(?,?,?,?)'
+                  if source in atmosphere.PROFILES else 'INSERT INTO wind_forecasts VALUES(?,?,?,?)')
+        db.executemany(insert,
                        [(source, received, valid, cells) for valid, cells in forecasts])
         inserted = len(forecasts)
         for station, observed, fields in rows:
@@ -180,6 +194,7 @@ def run():
                         with db:
                             db.execute('DELETE FROM observations WHERE received < ?', (cutoff,))
                             db.execute('DELETE FROM polls WHERE received < ?', (cutoff,))
+                            db.execute('DELETE FROM atmospheric_forecasts WHERE received < ?', (cutoff,))
                             db.execute('DELETE FROM wind_forecasts WHERE received < ?', (cutoff,))
                         prune = time.monotonic() + 3600
                     try:
@@ -212,8 +227,12 @@ def status(db):
         result[source] = dict(attempts=attempts, successes=successes or 0,
             latest_utc=latest, last_success_utc=last_ok,
             max_success_gap_s=round(gap,1) if gap is not None else None, decoded_bytes=size)
+    result['live_rainfall']['timing'] = atmosphere.gauge_timing(db)
     result[icon_wind.SOURCE]['latest_valid_utc'] = db.execute(
         'SELECT max(valid) FROM wind_forecasts WHERE source=?', (icon_wind.SOURCE,)).fetchone()[0]
+    for source in atmosphere.PROFILES:
+        result[source]['latest_valid_utc'] = db.execute(
+            'SELECT max(valid) FROM atmospheric_forecasts WHERE source=?', (source,)).fetchone()[0]
     return result
 
 

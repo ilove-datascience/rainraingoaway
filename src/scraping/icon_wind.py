@@ -26,17 +26,20 @@ GRID = [
 ]
 
 
-def params():
-    return dict(latitude=','.join(str(a) for a, _ in GRID),
-                longitude=','.join(str(b) for _, b in GRID),
-                models='icon_global', cell_selection='nearest', elevation=','.join(['nan'] * len(GRID)),
-                hourly=','.join(FIELDS), wind_speed_unit='ms', timeformat='unixtime',
+WIND_FIELDS = {k: ('m/s', 0, 200) if 'speed' in k else ('\u00b0', 0, 360) for k in FIELDS}
+
+
+def params(model=SOURCE, grid=GRID, fields=FIELDS):
+    return dict(latitude=','.join(str(a) for a, _ in grid),
+                longitude=','.join(str(b) for _, b in grid),
+                models=model, cell_selection='nearest', elevation=','.join(['nan'] * len(grid)),
+                hourly=','.join(fields), wind_speed_unit='ms', timeformat='unixtime',
                 timezone='GMT', forecast_hours=6)
 
 
-def unpack(payload, received):
+def unpack(payload, received, grid=GRID, fields=WIND_FIELDS):
     """Only publish complete snapshots. Valid time is not observation or receipt time."""
-    if not isinstance(payload, list) or len(payload) != len(GRID):
+    if not isinstance(payload, list) or len(payload) != len(grid):
         raise ValueError('Incomplete grid')
     times = payload[0]['hourly']['time']
     now = datetime.fromisoformat(received).timestamp()
@@ -44,22 +47,21 @@ def unpack(payload, received):
             or any(t != times[0] + 3600*i for i, t in enumerate(times))):
         raise ValueError('Invalid forecast hours')
     hours = [[] for _ in times]
-    for row, (lat, lon) in zip(payload, GRID):
+    for row, (lat, lon) in zip(payload, grid):
         if not (abs(row['latitude']-lat) < .001 and abs(row['longitude']-lon) < .001):
             raise ValueError('Unexpected grid cell')
         units, data = row['hourly_units'], row['hourly']
         if units['time'] != 'unixtime' or data['time'] != times:
             raise ValueError('Inconsistent timestamps')
-        for key in FIELDS:
-            speed = key.startswith('wind_speed')
-            if units[key] != ('m/s' if speed else '\u00b0') or len(data[key]) != len(times):
+        for key, (unit, low, high) in fields.items():
+            if units[key] != unit or len(data[key]) != len(times):
                 raise ValueError('Unexpected units or shape')
             for v in data[key]:
-                if type(v) not in (float, int) or not math.isfinite(v) or not 0 <= v <= (200 if speed else 360):
-                    raise ValueError('Missing or invalid wind')
+                if type(v) not in (float, int) or not math.isfinite(v) or not low <= v <= high:
+                    raise ValueError('Missing or invalid forecast value')
         for i, cells in enumerate(hours):
             cells.append(dict(latitude=row['latitude'], longitude=row['longitude'],
-                              **{key: data[key][i] for key in FIELDS}))
+                              **{key: data[key][i] for key in fields}))
     return [(datetime.fromtimestamp(t, timezone.utc).isoformat(),
              json.dumps(cells, separators=(',', ':'))) for t, cells in zip(times, hours)]
 

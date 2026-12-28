@@ -54,3 +54,20 @@ These are 13 km model forecasts with new model runs every six hours. Repeated sn
 The worker saves all six hourly fields per successful poll to wind_forecasts in observations.sqlite3 and retains them for 90 days. Each cells array contains 19 grid centers, including offshore cells, with speed in m/s and direction in degrees at 10 m, 925, 850 and 700 hPa (10 m is above ground). The 19 cells are a regional sample, not independent sensors. Partial or invalid responses count as unsuccessful. In the status command, latest_valid_utc is the forecast horizon, last_success_utc is receipt and latest_utc is reserved for observations. The read-only scraping.icon_wind.available(db, issued) returns the current and next UTC hour from a single snapshot received by the supplied timezone-aware issue time. It returns an empty list if both hours are unavailable together.
 
 On December 27, a live in-memory check returned all 19 unique cells at four levels across six hours. An earlier 15-point query resolved to only 12 unique grid centers. The fixed coordinates now request the distinct cells identified from a denser regional query. No forecast decisions or thresholds use these fields. The [station coverage audit](wind-coverage-20261227.md) remains separate. A future approved test should compare radar motion with and without these wind forecasts on the same issues and hold out independent rain episodes.
+
+## Additional training data, December 29, 2026
+
+These sources are passive. They share the 90-day retention policy of observations.sqlite3. Use the same status command as for wind. No changes to predictions, alerts, training or evaluation partitions are implied.
+
+| Source | Cadence | Stored information |
+| --- | --- | --- |
+| [NEA rainfall](https://data.gov.sg/datasets/d_6580738cdd7db79374ed3152159fbd69/view) | Poll every two minutes | Latest five-minute totals in mm, station ID, coordinates, measurement and local receipt times |
+| [DWD ICON](https://open-meteo.com/en/docs/dwd-api) | Hourly | CAPE, gusts, dew point, low cloud and temperature and humidity at 925, 850 and 700 hPa at 19 cells |
+| [NOAA GFS](https://open-meteo.com/en/docs/gfs-api) | Hourly | Total column water vapour, convective inhibition and vertical velocity at 850 and 700 hPa at 20 cells |
+| [NOAA METAR](https://aviationweather.gov/data/api/) | Existing pressure poll | Provider temperature, dew point, visibility including qualifiers, cloud layers, weather codes, winds and station metadata under metar in the pressure payload |
+
+Forecasts are by DWD and NOAA via Open-Meteo under CC BY 4.0. The data is reorganized by hourly validity time. The non-commercial conditions above apply. The two grids have different centers and should be joined spatially, never by array index. See scraping.atmosphere for exact field names, units and range checks. An incomplete forecast rejects that source's snapshot. Repeated hourly polls can reflect the same model run.
+
+For a timezone-aware issue, scraping.atmosphere.available(db, source, issued) accepts icon_atmosphere or gfs_atmosphere and reads the current and next valid hours from one snapshot received by issue in atmospheric_forecasts. The separate wind table is unchanged. For live_rainfall or pressure, use observations_at(db, source, issued, max_age) with an explicit timedelta. It returns the latest eligible per-station observation, receipt and payload. Preserve both ages. An older measurement with a later correction is eligible only after the correction arrives. Older pressure rows may lack structured metar fields. Visibility qualifiers and absent weather codes must retain their original meaning.
+
+Never substitute the completed daily gauge archive for what was available live. Missing measurements remain unknown. The live_rainfall timing summary counts distinct batches by first receipt and gaps between their observation times. It does not measure station completeness or prove forecast value. Initial live checks returned 91 gauges, both airports and six hourly forecasts for every cell. No prior history was fabricated.
