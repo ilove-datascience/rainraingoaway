@@ -78,6 +78,50 @@ def _get_json_with_retry(url: str, params: Optional[dict] = None, timeout_second
         time.sleep(max(1, min(sleep_for, remaining)))
 
 
+def _weather_feed(url, params, *, repair=False):
+    wind = url in (URL_WIND_DIR, URL_WIND_SPEED)
+    try:
+        options = dict(timeout_seconds=5, max_wait_seconds=0) if repair else {}
+        payload = _get_json_with_retry(url, params=params, **options)
+    except Exception as exc:
+        if wind:
+            capture_wind(url, None, type(exc).__name__)
+        raise
+    if wind:
+        capture_wind(url, payload)
+    return payload['data']
+
+
+def _align_feeds(feeds, tick):
+    """Recover incompatible single batches without inventing a measurement time."""
+    if any(len(d['readings']) != 1 for d in feeds):
+        return feeds
+    times = [datetime.fromisoformat(d['readings'][0]['timestamp']) for d in feeds]
+    if (times[0] == times[1] and max(times) <= tick and
+            all(abs(t - times[0]) <= timedelta(minutes=2) for t in times[2:])):
+        return feeds
+    # Re-query only the newer fields at the oldest reported minute. Bound the
+    # extra I/O and age. Never widen the join tolerance or shift a timestamp.
+    anchor = min(times)
+    if anchor > tick or tick - anchor > timedelta(minutes=10):
+        return feeds
+    params = {'date': anchor.astimezone(SINGAPORE_TZ).strftime('%Y-%m-%dT%H:%M:%S')}
+    aligned = list(feeds)
+    for i, t in enumerate(times):
+        if t == anchor:
+            continue
+        try:
+            data = _weather_feed(url_list[i], params, repair=True)
+        except requests.RequestException as exc:
+            print(f'Weather alignment failed ({type(exc).__name__})')
+            return feeds
+        batches = data['readings']
+        if len(batches) != 1 or datetime.fromisoformat(batches[0]['timestamp']) != anchor:
+            return feeds
+        aligned[i] = data
+    return aligned
+
+
 def fetch_once(query_date: Optional[Union[str, datetime]] = None) -> pd.DataFrame:
     params = None
     if query_date is not None:
@@ -89,18 +133,16 @@ def fetch_once(query_date: Optional[Union[str, datetime]] = None) -> pd.DataFram
             query_date = query_date.strftime("%Y-%m-%dT%H:%M:%S")
         params = {"date": query_date}
 
-    data_list = []
-    for url in url_list:
-        wind = url in (URL_WIND_DIR, URL_WIND_SPEED)
-        try:
-            payload = _get_json_with_retry(url, params=params)
-        except Exception as exc:
-            if wind:
-                capture_wind(url, None, type(exc).__name__)
-            raise
-        if wind:
-            capture_wind(url, payload)
-        data_list.append(payload["data"])
+    data_list = [_weather_feed(url, params) for url in url_list]
+    if query_date and 'T' in query_date:
+        cutoff = datetime.fromisoformat(query_date)
+        if cutoff.tzinfo is None:
+            cutoff = cutoff.replace(tzinfo=SINGAPORE_TZ)
+        data_list = _align_feeds(data_list, cutoff)
+        # The model checks the humidity row time. Check wind times here too.
+        data_list = [dict(d, readings=[r for r in d['readings']
+                                       if datetime.fromisoformat(r['timestamp']) <= cutoff])
+                     for d in data_list]
 
     stations = {
         station["id"]: station
