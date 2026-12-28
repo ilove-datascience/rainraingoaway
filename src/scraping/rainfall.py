@@ -13,6 +13,37 @@ LOG = logging.getLogger(__name__)
 ARCHIVE = OUTPUT_DIR / 'rainfall'
 
 
+def stable_pages(pages, key):
+    """Keep raw evidence if a single station moves within a complete day."""
+    positions = {}
+    moved = set()
+    for page in pages:
+        for station in page['data']['stations']:
+            sid = station['id']
+            location = station['location']
+            if positions.setdefault(sid, location) != location:
+                moved.add(sid)
+    if not moved:
+        return pages, {}
+    if len(moved) != 1:
+        raise ValueError('Multiple station location changes require review')
+    sid = moved.pop()
+    cleaned = []
+    for page in pages:
+        # Still reject invalid amounts, units, times or coordinates in the raw page.
+        parse_pages([page], key)
+        data = page['data']
+        stations = [s for s in data['stations'] if s['id'] != sid]
+        readings = [dict(batch, data=[r for r in batch['data'] if r['stationId'] != sid])
+                    for batch in data['readings']]
+        cleaned.append(dict(page, data=dict(data, stations=stations, readings=readings)))
+    _, observations, _ = parse_pages(cleaned, key)
+    if len({tick for _, tick in observations}) != 288:
+        raise ValueError('Station exclusion leaves an incomplete day')
+    LOG.warning('Rainfall %s excludes %s due to coordinate change. Raw pages retained.', key, sid)
+    return cleaned, dict(raw_pages=pages, excluded_stations={sid: 'coordinates_changed'})
+
+
 def fetch_day(day, folder=ARCHIVE):
     folder = Path(folder)
     path = folder / f'rainfall_{day:%Y%m%d}.json'
@@ -35,6 +66,7 @@ def fetch_day(day, folder=ARCHIVE):
             raise ValueError('Repeated rainfall pagination token')
         seen.add(token)
         time.sleep(.5)
+    pages, evidence = stable_pages(pages, day.strftime('%Y%m%d'))
     _, observations, _ = parse_pages(pages, day.strftime('%Y%m%d'))
     if not observations:
         raise ValueError('No rainfall observations; will retry instead of marking complete')
@@ -42,7 +74,7 @@ def fetch_day(day, folder=ARCHIVE):
     temporary = path.with_name(f'.{path.name}.{uuid.uuid4().hex}.tmp')
     try:
         temporary.write_text(json.dumps(dict(url=URL, date=day.isoformat(),
-            retrieved_utc=datetime.now(timezone.utc).isoformat(), pages=pages)), encoding='utf-8')
+            retrieved_utc=datetime.now(timezone.utc).isoformat(), pages=pages, **evidence)), encoding='utf-8')
         # Exclusive publication prevents overwriting another collector's archive.
         import os
         try:

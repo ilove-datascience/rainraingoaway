@@ -67,3 +67,29 @@ def test_bot_starts_independent_rainfall_worker():
     rainfall_workers=[w for w in workers if isinstance(w.get('target'),ast.Name) and w['target'].id=='run_rainfall_scraper_forever']
     assert len(rainfall_workers)==1
     assert rainfall_workers[0]['daemon'].value is True
+
+
+def test_moving_station_is_isolated_without_losing_raw_data(tmp_path,monkeypatch):
+    pages = [page('next'), page()]
+    for i, item in enumerate(pages):
+        data = item['data']
+        data['stations'].append(dict(id='moving', name='other',
+                                     location=dict(latitude=1.3+i*.01,longitude=103.7)))
+        data['readings'] = [dict(timestamp=f'2026-10-24T{t//12:02}:{t%12*5:02}:00+08:00',
+                                 data=[dict(stationId='S1',value=0),dict(stationId='moving',value=.2)])
+                            for t in range(i*144,(i+1)*144)]
+    monkeypatch.setattr(rainfall, '_get_json_with_retry', Mock(side_effect=pages))
+    monkeypatch.setattr(rainfall.time,'sleep',lambda _: None)
+    path = rainfall.fetch_day(date(2026,10,24),tmp_path)
+    archive = json.loads(path.read_text())
+    assert archive['raw_pages'] == pages
+    assert archive['excluded_stations'] == {'moving':'coordinates_changed'}
+    stations, obs, _ = rainfall.parse_pages(archive['pages'],'20261024')
+    assert set(stations) == {'S1'} and len(obs) == 288
+    import pytest
+    pages[0]['data']['readings'].pop()
+    with pytest.raises(ValueError,match='incomplete day'):
+        rainfall.stable_pages(pages,'20261024')
+    pages[1]['data']['readings'][0]['data'][1]['value'] = -1
+    with pytest.raises(ValueError,match='Invalid rainfall'):
+        rainfall.stable_pages(pages,'20261024')
