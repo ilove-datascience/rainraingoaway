@@ -22,12 +22,12 @@ def setup_feed(monkeypatch, offsets, fallback):
 
 
 def test_exact_requery(monkeypatch):
-    get = setup_feed(monkeypatch,[1,2,1,1],[2,2,2])
+    get = setup_feed(monkeypatch,[1,2,1,1],[2])
     df = g.fetch_once(T)
-    assert get.call_count == 7
+    assert get.call_count == 5
     assert all(c.kwargs['params']['date']=='2026-12-28T23:28:00' for c in get.call_args_list[4:])
     assert df.timestamp.iloc[0] == T-timedelta(minutes=2)
-    assert df.wind_speed_offset_seconds.iloc[0] == df.wind_dir_offset_seconds.iloc[0] == 0
+    assert df.wind_speed_offset_seconds.iloc[0] == df.wind_dir_offset_seconds.iloc[0] == 60
     assert g.usable_weather(df,T)
 
 
@@ -68,3 +68,26 @@ def test_timeout_keeps_original_readings(monkeypatch):
     feeds = [batch(1), batch(2), batch(1), batch(1)]
     monkeypatch.setattr(g, '_get_json_with_retry', Mock(side_effect=g.requests.Timeout()))
     assert g._align_feeds(feeds, T) is feeds
+
+
+def test_requery_only_outside_wind_tolerance(monkeypatch):
+    get = setup_feed(monkeypatch,[2,2,5,3],[5,5])
+    df = g.fetch_once(T)
+    assert [call.args[0] for call in get.call_args_list[4:]] == [g.URL_humidity,g.URL_TEMP]
+    assert df.wind_speed_offset_seconds.iloc[0] == 120
+    assert df.wind_dir_offset_seconds.iloc[0] == 0
+
+
+def test_alignment_retries_rate_limit(monkeypatch):
+    monkeypatch.setattr(g,'_get_api_key',lambda: 'test')
+    ok = Mock(status_code=200)
+    ok.json.return_value = dict(data=batch(2))
+    limited = Mock(status_code=429,headers={'Retry-After':'2'})
+    request = Mock(side_effect=[limited,ok])
+    monkeypatch.setattr(g.requests,'get',request)
+    sleep = Mock()
+    monkeypatch.setattr(g.time,'sleep',sleep)
+    result = g._align_feeds([batch(1),batch(2),batch(1),batch(1)],T)
+    assert request.call_count == 2
+    sleep.assert_called_once_with(2)
+    assert result[0] == batch(2)

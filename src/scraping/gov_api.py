@@ -81,7 +81,7 @@ def _get_json_with_retry(url: str, params: Optional[dict] = None, timeout_second
 def _weather_feed(url, params, *, repair=False):
     wind = url in (URL_WIND_DIR, URL_WIND_SPEED)
     try:
-        options = dict(timeout_seconds=5, max_wait_seconds=0) if repair else {}
+        options = dict(timeout_seconds=5, max_wait_seconds=12) if repair else {}
         payload = _get_json_with_retry(url, params=params, **options)
     except Exception as exc:
         if wind:
@@ -108,12 +108,17 @@ def _align_feeds(feeds, tick):
     params = {'date': anchor.astimezone(SINGAPORE_TZ).strftime('%Y-%m-%dT%H:%M:%S')}
     aligned = list(feeds)
     for i, t in enumerate(times):
+        # Wind already accepts real offsets of up to two minutes. Re-querying
+        # these valid readings can exhaust the shared API quota on a sixth call.
+        if i >= 2 and t <= tick and t - anchor <= timedelta(minutes=2):
+            continue
         if t == anchor:
             continue
         try:
             data = _weather_feed(url_list[i], params, repair=True)
         except requests.RequestException as exc:
-            print(f'Weather alignment failed ({type(exc).__name__})')
+            status = getattr(exc.response, 'status_code', None)
+            print(f'Weather alignment failed ({type(exc).__name__}, HTTP {status})')
             return feeds
         batches = data['readings']
         if len(batches) != 1 or datetime.fromisoformat(batches[0]['timestamp']) != anchor:
